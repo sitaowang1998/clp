@@ -12,9 +12,10 @@ workers finish counting yesterday’s errors.
 Today the flat CLP search graph gives every selected archive a task. For a combined query the
 task runs a limited hit search and an exhaustive count-by-time search, and the results API waits
 for the entire job to succeed. This design gives those two outputs separate completion
-conditions under one query ID. The hit search opens archives in batches and stops when older
-archives cannot change the answer. The timeline visits every archive. The API can publish a final
-hit table while the timeline is still running. [Archive selection](components/query-coordinator/src/job_handle/query/archive_selector.rs) ·
+conditions under one query ID. The hit search starts with a small batch of recent archives. If
+that batch finds few errors, the next one can be wider. Once the table is full, the search
+skips archives whose time bounds prove they cannot change the answer. The timeline visits
+every selected archive. The API can publish a final table while the timeline is still running. [Archive selection](components/query-coordinator/src/job_handle/query/archive_selector.rs) ·
 [Current worker commands](components/clp-tdl-package/src/task/query/search.rs)
 
 ```mermaid
@@ -47,19 +48,52 @@ supporting unknown bounds would need to search those archives before applying th
 [Timestamp metadata](components/core/src/clp_s/TimestampDictionaryWriter.cpp) ·
 [Timestamp fallback](components/core/src/clp_s/SchemaReader.hpp)
 
-After a successful batch, a worker reads the Nth stored search document in descending timestamp
-and ascending document ID order. It uses the same filter as the API, an index on
-`{timestamp: -1, _id: 1}`, and a primary read with local read concern. It requests one timestamp
-after skipping N − 1 hits. Persisted document identities suppress duplicates from task retries.
-If no Nth hit exists, the search continues. Otherwise it stops only when that hit’s timestamp is
-**strictly greater** than the largest remaining bound. An archive ending at exactly 10:15 in
-the example must still be searched because another 10:15 hit could win the ID tie-break. A
-failed database read follows the task retry policy. The reference is what a sorted, exhaustive
-CLP query returns on the same archives. If several records tie for the last local slot within one
-archive, the existing core search still decides which records that archive emits. An unsorted API read returns up to N rows in worker write
-order, which depends on scheduling.
-[Worker cutoff](components/clp-tdl-package/src/task/query/top_n.rs) ·
+After each successful batch with more archives to consider, a worker reads the newest N stored
+hits in descending timestamp and ascending document ID order. MongoDB returns a summary of
+those rows. Once the table is full, the timestamp of its last row is a lower bound on the
+timestamp needed to enter the final table. Additional hits can only raise that threshold or
+leave it unchanged. The worker can therefore drop the entire suffix of archives whose upper
+bounds are **strictly older**. In the opening example, another 10:15 error could win the ID
+tie-break, so every archive ending at 10:15 stays eligible. If the suffix covers every remaining
+archive, the search is finished.
+
+The cutoff and API use the same event-document filter and sort order. The worker uses a
+`{timestamp: -1, _id: 1}` index and a primary read with local read concern after the batch’s
+writes have succeeded. A failed read follows the task retry policy. The reference answer is a
+sorted, exhaustive CLP query over the same inputs, including the existing core’s selection of
+local winners when a timestamp tie falls on an archive’s Nth row. An unsorted API read still
+uses worker write order. [Worker cutoff](components/clp-tdl-package/src/task/query/top_n.rs) ·
 [Result retrieval](components/api-server/src/client/query/results.rs)
+
+### Choosing how many archives to search next
+
+Suppose a user wants 50 rows and the first two archives produce five. At 2.5 hits per archive,
+the remaining 45 hits would take another 18 archives. The worker can schedule those 18 in
+parallel. If the estimate is too low, the next completed batch provides a new observation. If
+it is too high, every archive already in the batch still runs. That is what happened on HDFS. The next 18 archives yielded just seven more hits, so
+CLP opened the last 12 together. It saved one scheduling round over doubling. Only the
+timestamp proof or exhaustion of the selection can finish the hit search.
+[Measured batch widths](query-early-termination-prototype-report.md#why-the-batch-widths-changed)
+
+While fewer than N hits exist, the worker estimates the next width as
+`ceil((N − stored hits) × last batch width / new hits in that batch)`, capped at the number
+of remaining archives. It uses the number of distinct hits stored under the query ID. Subtracting
+the previous boundary’s count gives the last batch’s contribution. Stable document IDs keep
+a retried archive from inflating that number.
+The count and last timestamp come from the same bounded read. This adds no archive scan, and a
+hit-only query needs no count-by-time tasks.
+
+A zero-hit batch gives no rate to divide by. The prototype searches up to four times the
+previous width. Two empty archives thus lead to a batch of up to eight. Errors sometimes
+cluster in just one archive, so an empty batch is weak evidence for dispatching the rest of a
+large selection. For the benchmark that found all its matches in the fifth archive,
+that choice opened ten archives in total, compared with six under fixed doubling. When the
+query stayed empty, fourfold growth saved a round. This multiplier is a prototype choice.
+
+As soon as N rows exist, the worker drops the provably older suffix described above. It searches
+up to twice the last batch width among the archives still eligible, then checks the threshold
+again. Spider’s final available batch consumes all remaining eligible archives. The timeline
+child always receives the original selection. [Batch graph and continuation](components/clp-rust-libs/clp-rust-utils/src/task_io/top_n.rs)
 
 ### How Spider enforces a batch boundary
 
@@ -96,8 +130,7 @@ marker never appears as a result row. The same marker represents a final empty t
 The initial proposal called for storing a `hits_ready_at` timestamp in SQL. The prototype stores the marker
 next to the hits so readers can check publication in MongoDB and existing installations can
 keep their SQL schema. The SQL lock orders publication with a concurrent cancellation request.
-Once MongoDB acknowledges the marker,
-the table remains published even if the worker subsequently loses its SQL connection or the
+Once MongoDB acknowledges the marker, the table remains published even if the worker subsequently loses its SQL connection or the
 timeline fails. Retrying the upsert is safe. Failure or cancellation before publication ends a
 waiting request with the job outcome.
 
@@ -113,14 +146,19 @@ wait-for-success behavior by default. [Results API](components/api-server/src/cl
 
 ## Implementation choices and rollout
 
-The prototype is opt-in at the query coordinator. A positive `CLP_TOP_N_BATCH_SIZE` selects the
-first batch width. An unset value or zero uses the flat graph, providing a baseline in the same
-binary. Later batches double in width. Spider’s maximum depth of eight allows five hit batches
-when the first batch is the root, or four when it is a child of a combined query. The last
-available batch takes the entire remaining selection. This bounds the number of cutoff reads and
-avoids submitting children beyond Spider’s depth limit. A small first batch can save scans on
-dense searches and leave workers idle on sparse ones. On HDFS, two archives settled the match-all
-query, while the error query needed all 32. [Prototype report](query-early-termination-prototype-report.md)
+The coordinator uses the flat exhaustive graph when `CLP_TOP_N_BATCH_SIZE` is unset or zero.
+A positive value enables batching and sets its first width. New eligible queries default to the
+adaptive policy. Setting `CLP_TOP_N_BATCH_POLICY=fixed` selects the original doubling policy
+for comparison. Both policies use the same archive workers, publication protocol, and strict
+timestamp tie rule. The fixed policy checks whether it can stop before each next batch. The
+adaptive policy can also discard older archives when some of the remaining selection is still
+eligible. [Three-policy benchmark](query-early-termination-prototype-report.md)
+
+Spider’s maximum depth of eight allows five hit batches when the first batch is the root, or
+four when it is a child of a combined query. Each continuation carries the remaining archive
+selection and enough state to make the next decision after the current batch succeeds. Older
+in-flight continuations use the fixed policy that created them. Exhausting the depth budget
+always leaves enough room to search the remaining eligible archives in a single batch.
 
 Empty selections use the existing completion path, which also publishes an empty timeline where
 needed. A hit-only query that fits in one batch uses the flat graph. Unlimited, file, network,
