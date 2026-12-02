@@ -1,0 +1,510 @@
+{
+  "topncontrolled": [
+    {
+      "begin_timestamp": 1700000000000,
+      "end_timestamp": 1700000008191,
+      "id": "01a238ef-53dc-73b6-805d-5514b757ff59",
+      "is_split": false,
+      "size": 24995,
+      "uncompressed_size": 999336,
+      "events": 8192
+    },
+    {
+      "begin_timestamp": 1700000060000,
+      "end_timestamp": 1700000068191,
+      "id": "01a238ef-582f-71a0-8097-52bd1b9f8947",
+      "is_split": false,
+      "size": 24596,
+      "uncompressed_size": 999337,
+      "events": 8192
+    },
+    {
+      "begin_timestamp": 1700000120000,
+      "end_timestamp": 1700000128191,
+      "id": "01a238ef-5b5a-7333-8041-867a4b97ece0",
+      "is_split": false,
+      "size": 24510,
+      "uncompressed_size": 999337,
+      "events": 8192
+    },
+    {
+      "begin_timestamp": 1700000180000,
+      "end_timestamp": 1700000188191,
+      "id": "01a238ef-6147-7157-80fb-04c5e544c771",
+      "is_split": false,
+      "size": 24516,
+      "uncompressed_size": 999337,
+      "events": 8192
+    },
+    {
+      "begin_timestamp": 1700000240000,
+      "end_timestamp": 1700000248191,
+      "id": "01a238ef-6561-7109-8092-09ff484e141f",
+      "is_split": false,
+      "size": 24726,
+      "uncompressed_size": 999337,
+      "events": 8192
+    },
+    {
+      "begin_timestamp": 1700000300000,
+      "end_timestamp": 1700000308191,
+      "id": "01a238ef-67bb-7118-80a3-dc95f6530c7f",
+      "is_split": false,
+      "size": 24510,
+      "uncompressed_size": 999337,
+      "events": 8192
+    },
+    {
+      "begin_timestamp": 1700000360000,
+      "end_timestamp": 1700000368191,
+      "id": "01a238ef-6ba2-7388-8019-daf84f822620",
+      "is_split": false,
+      "size": 24726,
+      "uncompressed_size": 999337,
+      "events": 8192
+    },
+    {
+      "begin_timestamp": 1700000420000,
+      "end_timestamp": 1700000428191,
+      "id": "01a238ef-6ea4-73ae-80dd-f9c3ad3772a4",
+      "is_split": false,
+      "size": 24504,
+      "uncompressed_size": 999337,
+      "events": 8192
+    },
+    {
+      "begin_timestamp": 1700000480000,
+      "end_timestamp": 1700000488191,
+      "id": "01a238ef-71ce-715e-8032-9ae799116dd4",
+      "is_split": false,
+      "size": 24723,
+      "uncompressed_size": 999337,
+      "events": 8192
+    },
+    {
+      "begin_timestamp": 1700000540000,
+      "end_timestamp": 1700000548191,
+      "id": "01a238ef-74bd-71b4-8020-7fa18067d22f",
+      "is_split": false,
+      "size": 24503,
+      "uncompressed_size": 999337,
+      "events": 8192
+    },
+    {
+      "begin_timestamp": 1700000600000,
+      "end_timestamp": 1700000608191,
+      "id": "01a238ef-78a9-71e1-804a-4f17b86d1329",
+      "is_split": false,
+      "size": 24724,
+      "uncompressed_size": 1007529,
+      "events": 8192
+    },
+    {
+      "begin_timestamp": 1700000660000,
+      "end_timestamp": 1700000668191,
+      "id": "01a238ef-7cfa-7277-807d-902e1ac213d1",
+      "is_split": false,
+      "size": 24501,
+      "uncompressed_size": 1007529,
+      "events": 8192
+    },
+    {
+      "begin_timestamp": 1700000720000,
+      "end_timestamp": 1700000728191,
+      "id": "01a238ef-7fef-7230-8044-b9f43b33f04f",
+      "is_split": false,
+      "size": 24722,
+      "uncompressed_size": 1007529,
+      "events": 8192
+    },
+    {
+      "begin_timestamp": 1700000780000,
+      "end_timestamp": 1700000788191,
+      "id": "01a238ef-83be-70d6-8044-4bbbaf011705",
+      "is_split": false,
+      "size": 24508,
+      "uncompressed_size": 1007529,
+      "events": 8192
+    },
+    {
+      "begin_timestamp": 1700000840000,
+      "end_timestamp": 1700000848191,
+      "id": "01a238ef-8706-702f-8037-8ace933b2cb6",
+      "is_split": false,
+      "size": 24725,
+      "uncompressed_size": 1007529,
+      "events": 8192
+    },
+    {
+      "begin_timestamp": 1700000900000,
+      "end_timestamp": 1700000908191,
+      "id": "01a238ef-8a82-72be-8086-4d258c00f206",
+      "is_split": false,
+      "size": 24507,
+      "uncompressed_size": 1007529,
+      "events": 8192
+    },
+    {
+      "begin_timestamp": 1700000960000,
+      "end_timestamp": 1700000968191,
+      "id": "01a238ef-91b4-7018-8080-271c5eb6ca5f",
+      "is_split": false,
+      "size": 24557,
+      "uncompressed_size": 1007529,
+      "events": 8192
+    },
+    {
+      "begin_timestamp": 1700001020000,
+      "end_timestamp": 1700001028191,
+      "id": "01a238ef-93c0-709c-805e-47ee31926ef7",
+      "is_split": false,
+      "size": 24508,
+      "uncompressed_size": 1007529,
+      "events": 8192
+    },
+    {
+      "begin_timestamp": 1700001080000,
+      "end_timestamp": 1700001088191,
+      "id": "01a238ef-9701-738a-8076-3d2c499b708d",
+      "is_split": false,
+      "size": 24725,
+      "uncompressed_size": 1007529,
+      "events": 8192
+    },
+    {
+      "begin_timestamp": 1700001140000,
+      "end_timestamp": 1700001148191,
+      "id": "01a238ef-a16c-7022-8042-db0d8c68c3ca",
+      "is_split": false,
+      "size": 24503,
+      "uncompressed_size": 1007529,
+      "events": 8192
+    },
+    {
+      "begin_timestamp": 1700001200000,
+      "end_timestamp": 1700001440000,
+      "id": "01a238ef-a8a1-735b-80f2-db2c08543e43",
+      "is_split": false,
+      "size": 24736,
+      "uncompressed_size": 1007529,
+      "events": 8192
+    },
+    {
+      "begin_timestamp": 1700001260000,
+      "end_timestamp": 1700001440000,
+      "id": "01a238ef-b062-726c-80d9-7c6d973c940f",
+      "is_split": false,
+      "size": 24516,
+      "uncompressed_size": 1007529,
+      "events": 8192
+    },
+    {
+      "begin_timestamp": 1700001320000,
+      "end_timestamp": 1700001440000,
+      "id": "01a238ef-b2a9-735f-80b8-a5e78ef224b4",
+      "is_split": false,
+      "size": 24737,
+      "uncompressed_size": 1007529,
+      "events": 8192
+    },
+    {
+      "begin_timestamp": 1700001380000,
+      "end_timestamp": 1700001440000,
+      "id": "01a238ef-b5b5-724d-807e-e36fec68e167",
+      "is_split": false,
+      "size": 24515,
+      "uncompressed_size": 1007529,
+      "events": 8192
+    }
+  ],
+  "topnhdfs": [
+    {
+      "begin_timestamp": 1767734589854,
+      "end_timestamp": 1767735227961,
+      "id": "7f7c5b27-56b9-441e-8d9f-cc217f64b99a",
+      "is_split": false,
+      "size": 9499578,
+      "uncompressed_size": 336516132,
+      "events": 967968
+    },
+    {
+      "begin_timestamp": 1767734587811,
+      "end_timestamp": 1767735750267,
+      "id": "b849c887-0ca2-4615-9b28-7346f7e44187",
+      "is_split": false,
+      "size": 9889099,
+      "uncompressed_size": 335636474,
+      "events": 958015
+    },
+    {
+      "begin_timestamp": 1767734588174,
+      "end_timestamp": 1767737851418,
+      "id": "6ae605cb-e735-4911-851e-abceae3802cd",
+      "is_split": false,
+      "size": 9181444,
+      "uncompressed_size": 335463347,
+      "events": 958100
+    },
+    {
+      "begin_timestamp": 1767735230835,
+      "end_timestamp": 1767760468212,
+      "id": "ec8b219f-fa76-451b-a0f8-b7c199c55905",
+      "is_split": false,
+      "size": 8722585,
+      "uncompressed_size": 334903343,
+      "events": 971287
+    },
+    {
+      "begin_timestamp": 1767735982352,
+      "end_timestamp": 1767771800971,
+      "id": "b043eb9e-75b7-4122-bdf9-f5decbed20f5",
+      "is_split": false,
+      "size": 8056803,
+      "uncompressed_size": 334152148,
+      "events": 999075
+    },
+    {
+      "begin_timestamp": 1767748176964,
+      "end_timestamp": 1767782296745,
+      "id": "04b80357-8257-4198-a33e-663b11995532",
+      "is_split": false,
+      "size": 7809697,
+      "uncompressed_size": 333251616,
+      "events": 994762
+    },
+    {
+      "begin_timestamp": 1767770869540,
+      "end_timestamp": 1767789683973,
+      "id": "54641a5e-a0fc-4a39-a5d8-609f2bf6fc42",
+      "is_split": false,
+      "size": 7607518,
+      "uncompressed_size": 335417596,
+      "events": 961770
+    },
+    {
+      "begin_timestamp": 1767779152687,
+      "end_timestamp": 1767795300211,
+      "id": "471b5540-138e-4dbc-ae69-3c67efb7e0c3",
+      "is_split": false,
+      "size": 7853454,
+      "uncompressed_size": 336357323,
+      "events": 956314
+    },
+    {
+      "begin_timestamp": 1767787916988,
+      "end_timestamp": 1767800820250,
+      "id": "99816c6b-42f8-4c8d-8232-5a761ebdc490",
+      "is_split": false,
+      "size": 7854688,
+      "uncompressed_size": 336388711,
+      "events": 950325
+    },
+    {
+      "begin_timestamp": 1767794578849,
+      "end_timestamp": 1767805319578,
+      "id": "e5fde65e-e8e2-426f-aec2-26351fdf1870",
+      "is_split": false,
+      "size": 8011161,
+      "uncompressed_size": 335596842,
+      "events": 941306
+    },
+    {
+      "begin_timestamp": 1767797565622,
+      "end_timestamp": 1767811183540,
+      "id": "b8806787-a6a9-40ef-a55e-58e8aa1b7f9d",
+      "is_split": false,
+      "size": 8228403,
+      "uncompressed_size": 335971029,
+      "events": 947266
+    },
+    {
+      "begin_timestamp": 1767802603117,
+      "end_timestamp": 1767818338242,
+      "id": "c43deb05-973d-4a9b-b4f4-ed9ff60c3cac",
+      "is_split": false,
+      "size": 8108378,
+      "uncompressed_size": 335681535,
+      "events": 955477
+    },
+    {
+      "begin_timestamp": 1767808443584,
+      "end_timestamp": 1767822139645,
+      "id": "6d8b2186-cb1a-46fe-93d5-026352929fe2",
+      "is_split": false,
+      "size": 7597973,
+      "uncompressed_size": 335415391,
+      "events": 951771
+    },
+    {
+      "begin_timestamp": 1767816339056,
+      "end_timestamp": 1767825789551,
+      "id": "4871f07a-9ff5-41d4-9bc2-c8dfb2ec5213",
+      "is_split": false,
+      "size": 7434242,
+      "uncompressed_size": 334771002,
+      "events": 937548
+    },
+    {
+      "begin_timestamp": 1767820019304,
+      "end_timestamp": 1767828817105,
+      "id": "f8afe05c-979e-4c4f-ab15-746b109ed573",
+      "is_split": false,
+      "size": 7541513,
+      "uncompressed_size": 335241644,
+      "events": 937657
+    },
+    {
+      "begin_timestamp": 1767825635201,
+      "end_timestamp": 1767834379212,
+      "id": "213ea203-3ed4-4f97-8838-330d85f176b1",
+      "is_split": false,
+      "size": 8200072,
+      "uncompressed_size": 333734842,
+      "events": 936652
+    },
+    {
+      "begin_timestamp": 1767828381932,
+      "end_timestamp": 1767840101026,
+      "id": "269d276f-9851-4c8f-9b14-88082c5ed9fa",
+      "is_split": false,
+      "size": 7966402,
+      "uncompressed_size": 332744987,
+      "events": 947003
+    },
+    {
+      "begin_timestamp": 1767832855958,
+      "end_timestamp": 1767844964266,
+      "id": "12f35b4a-0d8b-4747-b0c6-ea0fba8a7255",
+      "is_split": false,
+      "size": 7868997,
+      "uncompressed_size": 330722752,
+      "events": 945566
+    },
+    {
+      "begin_timestamp": 1767834501300,
+      "end_timestamp": 1767847106324,
+      "id": "1438d715-6380-4ccd-8d03-606ef1a74037",
+      "is_split": false,
+      "size": 7678126,
+      "uncompressed_size": 330661044,
+      "events": 947151
+    },
+    {
+      "begin_timestamp": 1767841594364,
+      "end_timestamp": 1767853577213,
+      "id": "15d43bf1-1fa9-4975-8caa-4dff4e84090a",
+      "is_split": false,
+      "size": 7671148,
+      "uncompressed_size": 331092515,
+      "events": 946570
+    },
+    {
+      "begin_timestamp": 1767847103613,
+      "end_timestamp": 1767860007480,
+      "id": "69acc087-fc92-43fe-aab8-2983d657f2a5",
+      "is_split": false,
+      "size": 8216342,
+      "uncompressed_size": 331194547,
+      "events": 948959
+    },
+    {
+      "begin_timestamp": 1767850794875,
+      "end_timestamp": 1767866517108,
+      "id": "62fb8b6b-08da-4490-857b-6935dae0294c",
+      "is_split": false,
+      "size": 8039349,
+      "uncompressed_size": 331390105,
+      "events": 955861
+    },
+    {
+      "begin_timestamp": 1767858658679,
+      "end_timestamp": 1767872544015,
+      "id": "b177dfca-83ec-431f-894f-77e3fe630082",
+      "is_split": false,
+      "size": 7832122,
+      "uncompressed_size": 333580884,
+      "events": 952603
+    },
+    {
+      "begin_timestamp": 1767864419086,
+      "end_timestamp": 1767875712486,
+      "id": "811de425-50c8-40e9-8bc2-73f32522ca12",
+      "is_split": false,
+      "size": 7355976,
+      "uncompressed_size": 334641377,
+      "events": 947058
+    },
+    {
+      "begin_timestamp": 1767871262777,
+      "end_timestamp": 1767884828961,
+      "id": "7a238260-9e71-41bf-a968-711ad71fbee1",
+      "is_split": false,
+      "size": 7458361,
+      "uncompressed_size": 335518199,
+      "events": 949015
+    },
+    {
+      "begin_timestamp": 1767875213227,
+      "end_timestamp": 1767890530116,
+      "id": "88329120-c348-4103-84f3-7bb3ad2d11cd",
+      "is_split": false,
+      "size": 7287737,
+      "uncompressed_size": 335829222,
+      "events": 957798
+    },
+    {
+      "begin_timestamp": 1767879517773,
+      "end_timestamp": 1767893988023,
+      "id": "ecfbe12c-3829-4acb-93c3-12ac7c9f9b48",
+      "is_split": false,
+      "size": 7479853,
+      "uncompressed_size": 335653195,
+      "events": 949363
+    },
+    {
+      "begin_timestamp": 1767889697185,
+      "end_timestamp": 1767900859235,
+      "id": "843211a4-62d4-4dca-8ec1-ba96db251911",
+      "is_split": false,
+      "size": 7879493,
+      "uncompressed_size": 335504795,
+      "events": 942301
+    },
+    {
+      "begin_timestamp": 1767891031212,
+      "end_timestamp": 1767903205255,
+      "id": "8388af23-4466-4a2c-8e8c-ebdb2aaa380a",
+      "is_split": false,
+      "size": 7923510,
+      "uncompressed_size": 334992607,
+      "events": 942056
+    },
+    {
+      "begin_timestamp": 1767902378598,
+      "end_timestamp": 1767908510963,
+      "id": "06eb2157-8215-497d-b1de-7f16f347c90b",
+      "is_split": false,
+      "size": 2384977,
+      "uncompressed_size": 107524869,
+      "events": 308798
+    },
+    {
+      "begin_timestamp": 1767905337591,
+      "end_timestamp": 1767908512442,
+      "id": "d69b4af2-372f-4712-97f8-e670e3ade051",
+      "is_split": false,
+      "size": 1727816,
+      "uncompressed_size": 69092849,
+      "events": 195807
+    },
+    {
+      "begin_timestamp": 1767906032235,
+      "end_timestamp": 1767908564866,
+      "id": "bc0bcbac-4e5d-47e1-86c7-3ff556da2992",
+      "is_split": false,
+      "size": 2523336,
+      "uncompressed_size": 144759517,
+      "events": 517061
+    }
+  ]
+}

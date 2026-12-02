@@ -1,0 +1,125 @@
+{
+  "clp": {
+    "package": {
+      "storage_engine": "clp-s"
+    },
+    "database": {
+      "host": "127.0.0.1",
+      "port": 32822,
+      "names": {
+        "clp": "topn_clp"
+      }
+    },
+    "results_cache": {
+      "host": "127.0.0.1",
+      "port": 57281,
+      "db_name": "topn_e2e"
+    },
+    "archive_output": {
+      "storage": {
+        "type": "fs",
+        "directory": "${TOPN_ARCHIVES}"
+      },
+      "retention_period": null
+    },
+    "stream_output": {
+      "storage": {
+        "type": "fs",
+        "directory": "${CLP_HOME}/streams"
+      }
+    },
+    "query_coordinator": {
+      "job_polling_interval_millisecs": 20,
+      "result_polling_interval_millisecs": 20
+    },
+    "spider": {
+      "host": "127.0.0.1",
+      "port": 54761
+    },
+    "telemetry": {
+      "disable": true
+    },
+    "api_server": {
+      "host": "127.0.0.1",
+      "port": 54763,
+      "query_job_polling": {
+        "initial_backoff": 10,
+        "max_backoff": 20
+      },
+      "query_result_listener": {
+        "port": 54764
+      }
+    }
+  },
+  "storage": {
+    "host": "127.0.0.1",
+    "port": 54761,
+    "runtime": {
+      "db": {
+        "host": "127.0.0.1",
+        "port": 32822,
+        "name": "topn_spider",
+        "max_connections": 16
+      }
+    }
+  },
+  "scheduler": {
+    "host": "127.0.0.1",
+    "port": 54762,
+    "storage_endpoint": {
+      "host": "127.0.0.1",
+      "port": 54761
+    },
+    "connection_pool_size": 2,
+    "runtime": {
+      "advertised_endpoint": {
+        "host": "127.0.0.1",
+        "port": 54762
+      },
+      "scheduler": {
+        "policy": "round_robin",
+        "config": {
+          "active_job_queue_capacity": 16,
+          "dispatch_queue_capacity": 16,
+          "ready_task_capacity": 1024,
+          "commit_ready_task_capacity": 256,
+          "cleanup_ready_task_capacity": 256,
+          "storage_poll_timeout_ms": 10,
+          "tick_interval_ms": 5,
+          "finalizing_job_expiration_timeout_sec": 300
+        }
+      }
+    }
+  },
+  "worker": {
+    "storage": {
+      "host": "127.0.0.1",
+      "port": 54761
+    },
+    "scheduler": {
+      "host": "127.0.0.1",
+      "port": 54762
+    },
+    "connection_pool_size": 2,
+    "scheduler_poll_wait_ms": 100,
+    "liveness": {
+      "storage_heartbeat_interval_sec": 1,
+      "scheduler_heartbeat_interval_sec": 1
+    },
+    "task_executor": {
+      "bin_path": "${SPIDER_BIN}/spider-task-executor",
+      "package_dir": "${CLP_HOME}/packages",
+      "inherited_env": [
+        "CLP_HOME",
+        "CLP_CONFIG_PATH",
+        "CLP_DB_USER",
+        "CLP_DB_PASS",
+        "CLP_LOGS_DIR",
+        "CLP_LOGGING_LEVEL",
+        "RUST_LOG",
+        "TOKIO_WORKER_THREADS",
+        "CLP_DISABLE_TELEMETRY"
+      ]
+    }
+  }
+}

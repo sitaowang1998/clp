@@ -1,0 +1,33 @@
+{
+  "running_with_marker": {
+    "fixture_id": 2,
+    "top_n_returned": [
+      20
+    ],
+    "default_and_timeline_pending": true,
+    "reconnect_same_hits": true
+  },
+  "failed_after_publication": {
+    "fixture_id": 2,
+    "early_http": 200,
+    "default_http": 500,
+    "timeline_http": 500
+  },
+  "empty_published_then_cancelled": {
+    "fixture_id": 3,
+    "early_http": 200,
+    "rows": 0
+  },
+  "cancelled_before_publication": {
+    "fixture_id": 4,
+    "early_http": 500
+  },
+  "flat_succeeded_without_marker": {
+    "fixture_id": 5,
+    "early_http": 200,
+    "default_http": 200,
+    "top_n": [
+      42
+    ]
+  }
+}
