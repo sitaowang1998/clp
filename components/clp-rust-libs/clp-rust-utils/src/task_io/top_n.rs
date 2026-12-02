@@ -47,6 +47,13 @@ pub struct SearchArchive {
     pub policy: ExecutionPolicy,
 }
 
+/// Progress of the persisted top-N table at a completed batch boundary.
+#[derive(Clone, Copy, Debug)]
+pub enum HitProgress {
+    BelowLimit { count: u32 },
+    AtLimit { nth_timestamp: i64 },
+}
+
 /// Frozen inputs for a top-N search, ordered by descending archive upper bound.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct TopNSearch {
@@ -57,6 +64,11 @@ pub struct TopNSearch {
     pub aggregation: Option<Aggregation>,
     pub batch_size: NonZeroUsize,
     pub batches_left: usize,
+
+    /// Committed hit count before this batch, capped at the query limit.
+    /// Older plans omit this field and retain their original doubling schedule.
+    #[serde(default)]
+    pub previous_hit_count: Option<u32>,
 }
 
 impl TopNSearch {
@@ -82,11 +94,7 @@ impl TopNSearch {
     ///
     /// Returns an error if the graph is invalid or its inputs cannot be serialized.
     pub fn hit_graph(&self, publish_hits: bool) -> Result<Graph, Error> {
-        let batch_len = if self.batches_left <= 1 {
-            self.archives.len()
-        } else {
-            self.batch_size.get().min(self.archives.len())
-        };
+        let batch_len = self.batch_len();
         let commit = publish_hits.then(|| termination_task("query::publish_hits"));
         let mut graph = TaskGraph::new(commit, None)?;
         let mut inputs = TaskGraphInputBuilder::new();
@@ -94,13 +102,59 @@ impl TopNSearch {
         if batch_len < self.archives.len() || publish_hits {
             let mut remaining = self.clone();
             remaining.archives.drain(..batch_len);
-            remaining.batch_size = remaining
-                .batch_size
-                .saturating_add(remaining.batch_size.get());
+            if remaining.previous_hit_count.is_none() {
+                remaining.batch_size = remaining
+                    .batch_size
+                    .saturating_add(remaining.batch_size.get());
+            } else if let Some(actual_width) = NonZeroUsize::new(batch_len) {
+                remaining.batch_size = actual_width;
+            }
             remaining.batches_left = remaining.batches_left.saturating_sub(1);
             remaining.append_control(&mut graph, &mut inputs, "query::after_batch", true)?;
         }
         Ok((graph, inputs.build()))
+    }
+
+    /// Returns the number of archives to dispatch at the current tree depth.
+    #[must_use]
+    pub fn batch_len(&self) -> usize {
+        if self.batches_left <= 1 {
+            self.archives.len()
+        } else {
+            self.batch_size.get().min(self.archives.len())
+        }
+    }
+
+    /// Updates the adaptive batch width and returns the timestamp used to trim the selection.
+    pub fn adapt_batch(&mut self, progress: HitProgress) -> Option<i64> {
+        let previous_count = self.previous_hit_count?;
+        let previous_width = self.batch_size.get();
+        let (count, next_width, cutoff) = match progress {
+            HitProgress::AtLimit { nth_timestamp } => {
+                let eligible = self
+                    .archives
+                    .partition_point(|archive| archive.upper_bound >= nth_timestamp);
+                self.archives.truncate(eligible);
+                (
+                    self.limit.get(),
+                    previous_width.saturating_mul(2),
+                    Some(nth_timestamp),
+                )
+            }
+            HitProgress::BelowLimit { count } if count > previous_count => {
+                let deficit = self.limit.get().saturating_sub(count);
+                let delta = count - previous_count;
+                let estimate =
+                    (u128::from(deficit) * previous_width as u128).div_ceil(u128::from(delta));
+                (count, usize::try_from(estimate).unwrap_or(usize::MAX), None)
+            }
+            HitProgress::BelowLimit { count } => (count, previous_width.saturating_mul(4), None),
+        };
+        if let Some(width) = NonZeroUsize::new(next_width.min(self.archives.len())) {
+            self.batch_size = width;
+        }
+        self.previous_hit_count = Some(count);
+        cutoff
     }
 
     /// Builds a count-only task for each selected archive.
@@ -272,6 +326,7 @@ mod tests {
     use non_empty_string::NonEmptyString;
     use spider_core::task::ExecutionPolicy;
 
+    use super::HitProgress;
     use super::SearchArchive;
     use super::TopNSearch;
     use crate::dataset::DatasetName;
@@ -284,10 +339,9 @@ mod tests {
     use crate::types::PositiveI64;
     use crate::types::non_empty_string::ExpectedNonEmpty;
 
-    #[test]
-    fn batches_search_the_entire_suffix_at_the_depth_limit() -> anyhow::Result<()> {
+    fn search_fixture() -> anyhow::Result<TopNSearch> {
         let dataset = DatasetName::default();
-        let search = TopNSearch {
+        Ok(TopNSearch {
             job_id: 42,
             query: SearchQuery {
                 datasets: NonEmptyDatasetNames::try_from(vec![dataset.clone()])?,
@@ -312,7 +366,92 @@ mod tests {
             }),
             batch_size: NonZeroUsize::MIN,
             batches_left: 2,
-        };
+            previous_hit_count: None,
+        })
+    }
+
+    #[test]
+    fn older_plans_retain_the_fixed_schedule() -> anyhow::Result<()> {
+        let search = search_fixture()?;
+        let bytes = rmp_serde::to_vec(&(
+            search.job_id,
+            search.query,
+            search.archives,
+            search.limit,
+            search.aggregation,
+            search.batch_size,
+            search.batches_left,
+        ))?;
+        let resumed: TopNSearch = rmp_serde::from_slice(&bytes)?;
+        assert_eq!(resumed.previous_hit_count, None);
+        let (_, inputs) = resumed.hit_graph(false)?;
+        let tail: TopNSearch = rmp_serde::from_slice(&inputs.into_positional_inputs(identity)[5])?;
+        assert_eq!(tail.batch_size.get(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn underfull_forecast_uses_last_batch_yield_and_rounds_up() -> anyhow::Result<()> {
+        let mut search = search_fixture()?;
+        search.limit = NonZeroU32::new(14).expect("14 is positive");
+        search.batch_size = NonZeroUsize::new(2).expect("2 is positive");
+        search.previous_hit_count = Some(4);
+        let (_, inputs) = search.hit_graph(false)?;
+        let mut tail: TopNSearch =
+            rmp_serde::from_slice(&inputs.into_positional_inputs(identity)[10])?;
+        assert_eq!(tail.batch_size.get(), 2);
+        assert_eq!(tail.previous_hit_count, Some(4));
+        assert_eq!(tail.adapt_batch(HitProgress::BelowLimit { count: 7 }), None);
+        assert_eq!(tail.batch_size.get(), 5);
+        assert_eq!(tail.previous_hit_count, Some(7));
+        assert_eq!(tail.batch_len(), 6);
+        Ok(())
+    }
+
+    #[test]
+    fn zero_yield_grows_fourfold_until_the_selection_is_exhausted() -> anyhow::Result<()> {
+        let mut search = search_fixture()?;
+        search.previous_hit_count = Some(0);
+        assert_eq!(
+            search.adapt_batch(HitProgress::BelowLimit { count: 0 }),
+            None
+        );
+        assert_eq!(search.batch_len(), 4);
+        assert_eq!(
+            search.adapt_batch(HitProgress::BelowLimit { count: 0 }),
+            None
+        );
+        assert_eq!(search.batch_len(), 8);
+        Ok(())
+    }
+
+    #[test]
+    fn a_full_table_trims_the_strict_suffix_and_keeps_tied_archives() -> anyhow::Result<()> {
+        let mut search = search_fixture()?;
+        search.previous_hit_count = Some(0);
+        assert_eq!(
+            search.adapt_batch(HitProgress::AtLimit { nth_timestamp: 5 }),
+            Some(5)
+        );
+        assert_eq!(search.archives.len(), 4);
+        assert_eq!(search.batch_len(), 2);
+        assert_eq!(
+            search.archives.last().map(|archive| archive.upper_bound),
+            Some(5)
+        );
+        search.batches_left = 1;
+        assert_eq!(search.batch_len(), 4);
+        assert_eq!(
+            search.adapt_batch(HitProgress::AtLimit { nth_timestamp: 9 }),
+            Some(9)
+        );
+        assert_eq!(search.batch_len(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn batches_search_the_entire_suffix_at_the_depth_limit() -> anyhow::Result<()> {
+        let search = search_fixture()?;
         let (batch, inputs) = search.hit_graph(true)?;
         assert_eq!(batch.get_num_tasks(), 2);
         let inputs = inputs.into_positional_inputs(identity);

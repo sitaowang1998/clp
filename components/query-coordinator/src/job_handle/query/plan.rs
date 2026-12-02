@@ -27,7 +27,9 @@ use crate::job_handle::JobPlan;
 /// Returns an error if:
 ///
 /// * Forwards [`ArchiveSelector::select`]'s return values on failure.
-/// * Forwards [`build_query_task_graph`]'s return values on failure.
+/// * [`Error::InvalidConfiguration`] if the configured top-N batch policy is invalid.
+/// * [`Error::InvalidJobConfig`] if the selected top-N plan cannot be serialized.
+/// * Forwards [`TopNSearch::root_graph`] or [`build_query_task_graph`]'s errors on failure.
 pub async fn plan(
     context: Arc<JobHandleContext>,
     job_id: QueryJobId,
@@ -71,6 +73,15 @@ pub async fn plan(
             })
             .collect();
         archives.sort_by_key(|archive| Reverse(archive.upper_bound));
+        let previous_hit_count = match std::env::var("CLP_TOP_N_BATCH_POLICY").as_deref() {
+            Ok("fixed") => None,
+            Ok("adaptive") | Err(std::env::VarError::NotPresent) => Some(0),
+            _ => {
+                return Err(Error::InvalidConfiguration(
+                    "CLP_TOP_N_BATCH_POLICY must be adaptive or fixed".to_owned(),
+                ));
+            }
+        };
         let search = TopNSearch {
             job_id,
             query: query_job_config.query.clone(),
@@ -78,6 +89,7 @@ pub async fn plan(
             limit,
             aggregation: output.aggregation,
             batch_size,
+            previous_hit_count,
             batches_left: if output.aggregation.is_some() { 4 } else { 5 },
         };
         // Leave headroom for Spider's graph, input framing and child-job limits.

@@ -6,7 +6,9 @@ use clp_rust_utils::job_config::HITS_READY_MARKER_ID;
 use clp_rust_utils::job_config::QueryJobId;
 use clp_rust_utils::job_config::QueryJobStatus;
 use clp_rust_utils::job_config::search_document_filter;
+use clp_rust_utils::task_io::top_n::HitProgress;
 use clp_rust_utils::task_io::top_n::TopNSearch;
+use futures::TryStreamExt;
 use mongodb::Client;
 use mongodb::Collection;
 use mongodb::IndexModel;
@@ -15,6 +17,7 @@ use mongodb::bson::doc;
 use mongodb::options::ReadConcern;
 use mongodb::options::ReadPreference;
 use mongodb::options::SelectionCriteria;
+use serde::Deserialize;
 use spider_tdl::TaskContext;
 use spider_tdl::TdlError;
 use spider_tdl::task;
@@ -46,20 +49,38 @@ pub(crate) fn after_batch_task(
 
 #[task(name = "query::check_cutoff")]
 pub(crate) fn check_cutoff_task(ctx: TaskContext, search: TopNSearch) -> Result<(), TdlError> {
-    let Some(next) = search.archives.first() else {
+    let mut search = search;
+    let Some(next_bound) = search.archives.first().map(|next| next.upper_bound) else {
         return Ok(());
     };
-    let threshold = runtime().block_on(cutoff(&search)).map_err(task_error)?;
-    let can_stop = hits_are_final(threshold, next.upper_bound);
+    let collection = runtime()
+        .block_on(indexed_hits(search.job_id))
+        .map_err(task_error)?;
+    let remaining_before = search.archives.len();
+    let threshold = if search.previous_hit_count.is_some() {
+        let progress = runtime()
+            .block_on(hit_statistics(&collection, search.limit.get()))
+            .map_err(task_error)?;
+        search.adapt_batch(progress)
+    } else {
+        let threshold = runtime()
+            .block_on(cutoff(&collection, search.limit.get()))
+            .map_err(task_error)?;
+        if hits_are_final(threshold, next_bound) {
+            search.archives.clear();
+        }
+        threshold
+    };
     tracing::info!(
         query_job_id = search.job_id,
         ?threshold,
-        remaining = search.archives.len(),
-        upper_bound = next.upper_bound,
-        can_stop,
+        remaining_before,
+        eligible = search.archives.len(),
+        next_width = search.batch_len(),
+        hits = ?search.previous_hit_count,
         "Checked top-N cutoff."
     );
-    if !can_stop {
+    if !search.archives.is_empty() {
         let (graph, inputs) = search.hit_graph(false).map_err(task_error)?;
         ctx.create_child_job_submission(&graph, &inputs)?;
     }
@@ -93,16 +114,57 @@ async fn hits_collection(job_id: QueryJobId) -> anyhow::Result<Collection<Docume
         .collection(&job_id.to_string()))
 }
 
-async fn cutoff(search: &TopNSearch) -> anyhow::Result<Option<i64>> {
-    let collection = hits_collection(search.job_id).await?;
-    let order = doc! {"timestamp": -1, "_id": 1};
+async fn indexed_hits(job_id: QueryJobId) -> anyhow::Result<Collection<Document>> {
+    let collection = hits_collection(job_id).await?;
     collection
-        .create_index(IndexModel::builder().keys(order.clone()).build())
+        .create_index(
+            IndexModel::builder()
+                .keys(doc! {"timestamp": -1, "_id": 1})
+                .build(),
+        )
         .await?;
+    Ok(collection)
+}
+
+async fn hit_statistics(
+    collection: &Collection<Document>,
+    limit: u32,
+) -> anyhow::Result<HitProgress> {
+    #[derive(Deserialize)]
+    struct HitStatistics {
+        count: u32,
+        floor: i64,
+    }
+
+    let pipeline = [
+        doc! {"$match": search_document_filter()},
+        doc! {"$sort": {"timestamp": -1, "_id": 1}},
+        doc! {"$limit": i64::from(limit)},
+        doc! {"$group": {"_id": null, "count": {"$sum": 1}, "floor": {"$last": "$timestamp"}}},
+    ];
+    let mut cursor = collection
+        .aggregate(pipeline)
+        .with_type::<HitStatistics>()
+        .await?;
+    let Some(statistics) = cursor.try_next().await? else {
+        return Ok(HitProgress::BelowLimit { count: 0 });
+    };
+    if statistics.count == limit {
+        Ok(HitProgress::AtLimit {
+            nth_timestamp: statistics.floor,
+        })
+    } else {
+        Ok(HitProgress::BelowLimit {
+            count: statistics.count,
+        })
+    }
+}
+
+async fn cutoff(collection: &Collection<Document>, limit: u32) -> anyhow::Result<Option<i64>> {
     let row = collection
         .find_one(search_document_filter())
-        .sort(order)
-        .skip(u64::from(search.limit.get() - 1))
+        .sort(doc! {"timestamp": -1, "_id": 1})
+        .skip(u64::from(limit - 1))
         .projection(doc! {"timestamp": 1, "_id": 0})
         .await?;
     row.map(|row| {
