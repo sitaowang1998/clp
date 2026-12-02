@@ -24,6 +24,7 @@ import {SEARCH_UI_STATE} from "./typings";
  */
 const SEARCH_STATE_DEFAULT = Object.freeze({
     aggregationJobId: null,
+    hitsComplete: false,
     maxNumResults: DEFAULT_MAX_NUM_SEARCH_RESULTS,
     numSearchResultsMetadata: 0,
     numSearchResultsTable: 0,
@@ -38,10 +39,15 @@ const SEARCH_STATE_DEFAULT = Object.freeze({
     submittedMaxNumResults: DEFAULT_MAX_NUM_SEARCH_RESULTS,
     timeRange: DEFAULT_TIME_RANGE,
     timeRangeOption: DEFAULT_TIME_RANGE_OPTION,
+    timelineComplete: false,
     timelineConfig: computeTimelineConfig(DEFAULT_TIME_RANGE),
 });
 
 interface SearchState {
+    hitsComplete: boolean;
+    timelineComplete: boolean;
+    completeNativeOutput: (jobId: string | null, output: "hits" | "timeline") => void;
+
     /**
      * Unique ID from the database for the aggregation job.
      */
@@ -154,6 +160,20 @@ interface SearchState {
 const useSearchStore = create<SearchState>((set, get) => ({
     ...SEARCH_STATE_DEFAULT,
 
+    completeNativeOutput: (jobId, output) => {
+        const state = get();
+        if (null === jobId || jobId !== state.searchJobId) {
+            return;
+        }
+        const hitsComplete = state.hitsComplete || "hits" === output;
+        const timelineComplete = state.timelineComplete || "timeline" === output;
+        const searchUiState = hitsComplete && timelineComplete &&
+            SEARCH_UI_STATE.QUERYING === state.searchUiState ?
+            SEARCH_UI_STATE.DONE :
+            state.searchUiState;
+
+        set({hitsComplete, searchUiState, timelineComplete});
+    },
     handleSearchResultsExport: () => {
         const {searchResults} = get();
         if (null === searchResults || 0 === searchResults.length) {
@@ -196,7 +216,7 @@ const useSearchStore = create<SearchState>((set, get) => ({
         set({queryString: query});
     },
     updateSearchJobId: (id) => {
-        set({searchJobId: id});
+        set({hitsComplete: false, searchJobId: id, timelineComplete: false});
     },
     updateSearchResults: (results) => {
         set({searchResults: results});

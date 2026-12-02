@@ -1336,6 +1336,11 @@ export interface operations {
                  *     buffered in `MongoDB`.
                  */
                 sorted?: boolean;
+                /**
+                 * @description When true, a top-N search with a timeline can return its published hits before the timeline
+                 *     finishes. Published hits remain readable if the job later fails or is cancelled.
+                 */
+                early_hits?: boolean;
             };
             header?: never;
             path: {

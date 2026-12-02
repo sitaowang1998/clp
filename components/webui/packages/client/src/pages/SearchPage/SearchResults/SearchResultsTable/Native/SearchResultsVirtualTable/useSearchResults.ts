@@ -32,8 +32,7 @@ type RawSearchResult =
 
 /**
  * Custom hook to stream search results for the current searchJobId from the API server's SSE
- * endpoint. When the stream ends, the search UI state is updated to `DONE` (or `FAILED` if the
- * stream errors out), unless the query has already been cancelled.
+ * endpoint as soon as the server publishes the hit table.
  *
  * @return
  */
@@ -43,11 +42,9 @@ const useSearchResults = () => {
     return useQueryResults<SearchResult>(apiClient, searchJobId, {
         // Sort by timestamp (desc) to match the previous MongoDB cursor ordering.
         compareFn: (a, b) => b.timestamp - a.timestamp,
+        earlyHits: true,
         onDone: () => {
-            const {searchUiState, updateSearchUiState} = useSearchStore.getState();
-            if (searchUiState === SEARCH_UI_STATE.QUERYING) {
-                updateSearchUiState(SEARCH_UI_STATE.DONE);
-            }
+            useSearchStore.getState().completeNativeOutput(searchJobId, "hits");
         },
         onError: (err) => {
             console.error("Failed to stream search results:", err);

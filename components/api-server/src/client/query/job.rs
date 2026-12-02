@@ -6,6 +6,7 @@ use std::ops::ControlFlow;
 use clp_rust_utils::database::mysql::query_job;
 use clp_rust_utils::job_config::Aggregation;
 use clp_rust_utils::job_config::Cancellability;
+use clp_rust_utils::job_config::HITS_READY_MARKER_ID;
 use clp_rust_utils::job_config::QUERY_JOBS_TABLE_NAME;
 use clp_rust_utils::job_config::QueryJobConfig;
 use clp_rust_utils::job_config::QueryJobStatus;
@@ -185,6 +186,39 @@ impl Client {
         )
         .await
         .map(|_| ())
+    }
+
+    /// Waits for the hit table to be published or the query to succeed.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if:
+    ///
+    /// * [`ClientError::QueryNotSucceeded`] if cancellation or failure occurs before publication.
+    /// * Forwards [`Self::get_status`]'s return values on failure.
+    /// * Forwards [`mongodb::Collection::find_one`]'s return values on failure.
+    pub(super) async fn wait_for_published_hits(
+        &self,
+        query_job_id: u64,
+        collection: &mongodb::Collection<mongodb::bson::Document>,
+    ) -> Result<(), ClientError> {
+        let mut backoff =
+            job_polling::Backoff::new(&self.get_api_server_config().query_job_polling);
+        loop {
+            let status = self.get_status(query_job_id).await?;
+            if status == QueryJobStatus::Succeeded
+                || collection
+                    .find_one(mongodb::bson::doc! { "_id": HITS_READY_MARKER_ID })
+                    .await?
+                    .is_some()
+            {
+                return Ok(());
+            }
+            if let ControlFlow::Break(result) = query_success_poll_result(status) {
+                return result;
+            }
+            tokio::time::sleep(backoff.next_delay()).await;
+        }
     }
 
     /// Loads the configuration of a previously submitted query job.

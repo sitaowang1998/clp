@@ -132,6 +132,9 @@ const useQueryResultStream = <T>(
 
         streamResults()
             .then(() => {
+                if (abortController.signal.aborted) {
+                    return;
+                }
                 flush();
                 optionsRef.current.onDone?.();
             })

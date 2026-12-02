@@ -21,6 +21,7 @@ const {Text} = Typography;
  */
 const QueryStatus = () => {
     const {
+        hitsComplete,
         searchJobId,
         searchUiState,
     } = useSearchStore();
@@ -59,7 +60,9 @@ const QueryStatus = () => {
                         strong={true}
                         type={"warning"}
                     >
-                        Running
+                        {hitsComplete ?
+                            "Computing timeline…" :
+                            "Running"}
                     </Text>
                     <Text type={"secondary"}>
                         {` - search job ${searchJobId} found `}
@@ -92,6 +95,11 @@ const QueryStatus = () => {
                     {CLP_QUERY_ENGINES.PRESTO !== SETTINGS_QUERY_ENGINE && <QuerySpeed/>}
                 </>
             )}
+            {searchUiState === SEARCH_UI_STATE.CANCELLED && (
+                <Text type={"secondary"}>
+                    {`Cancelled - search job ${searchJobId}`}
+                </Text>
+            )}
             {searchUiState === SEARCH_UI_STATE.FAILED && (
                 <>
                     {isPrestoGuided && (
@@ -104,7 +112,9 @@ const QueryStatus = () => {
                         strong={true}
                         type={"danger"}
                     >
-                        Failure
+                        {hitsComplete ?
+                            "Timeline failed" :
+                            "Failure"}
                     </Text>
                     <Text type={"secondary"}>
                         {` - search job ${searchJobId}`}

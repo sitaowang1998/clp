@@ -598,6 +598,15 @@
             }
           },
           {
+            "name": "early_hits",
+            "in": "query",
+            "description": "When true, a top-N search with a timeline can return its published hits before the timeline\nfinishes. Published hits remain readable if the job later fails or is cancelled.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
             "name": "query_job_id",
             "in": "path",
             "required": true,

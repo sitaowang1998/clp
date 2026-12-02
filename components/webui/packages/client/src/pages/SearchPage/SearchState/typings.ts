@@ -47,6 +47,8 @@ enum SEARCH_UI_STATE {
      * When the query failed due to an error.
      */
     FAILED,
+
+    CANCELLED,
 }
 
 export {

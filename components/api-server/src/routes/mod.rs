@@ -169,6 +169,11 @@ struct QueryResultsParams {
     /// buffered in `MongoDB`.
     #[serde(default)]
     sorted: bool,
+
+    /// When true, a top-N search with a timeline can return its published hits before the timeline
+    /// finishes. Published hits remain readable if the job later fails or is cancelled.
+    #[serde(default)]
+    early_hits: bool,
 }
 
 /// Generic errors for request handlers.
@@ -435,7 +440,12 @@ async fn query_results(
 ) -> Result<Sse<impl Stream<Item = Result<Event, HandlerError>>>, HandlerError> {
     tracing::info!("Fetching results for query job ID: {}", query_job_id);
     let results_stream = match client
-        .fetch_results(query_job_id, params.raw_docs, params.sorted)
+        .fetch_results(
+            query_job_id,
+            params.raw_docs,
+            params.sorted,
+            params.early_hits,
+        )
         .await
     {
         Ok(stream) => {

@@ -1,9 +1,14 @@
 //! Archive selection and task graph construction for search queries.
 
+use std::cmp::Reverse;
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use clp_rust_utils::job_config::QueryJobConfig;
 use clp_rust_utils::job_config::QueryJobId;
+use clp_rust_utils::job_config::QueryOutput;
+use clp_rust_utils::task_io::top_n::SearchArchive;
+use clp_rust_utils::task_io::top_n::TopNSearch;
 
 use super::archive_selector::ArchiveSelector;
 use super::task_graph::build_query_task_graph;
@@ -46,11 +51,59 @@ pub async fn plan(
         return Ok(None);
     }
 
+    let archive_count = archives_to_search.len();
+    let batch_size = std::env::var("CLP_TOP_N_BATCH_SIZE")
+        .ok()
+        .and_then(|value| value.parse::<NonZeroUsize>().ok());
+    if let QueryOutput::ResultsCache(output) = &query_job_config.output
+        && let (Some(limit), Some(batch_size)) = (output.max_num_results, batch_size)
+        && archive_count > 0
+        && (archive_count > batch_size.get() || output.aggregation.is_some())
+        && archive_count <= 4096
+    {
+        let mut archives: Vec<_> = archives_to_search
+            .iter()
+            .map(|(archive, policy)| SearchArchive {
+                dataset: archive.dataset.clone(),
+                uuid: archive.uuid,
+                upper_bound: archive.end_timestamp.max(0),
+                policy: policy.clone(),
+            })
+            .collect();
+        archives.sort_by_key(|archive| Reverse(archive.upper_bound));
+        let search = TopNSearch {
+            job_id,
+            query: query_job_config.query.clone(),
+            archives,
+            limit,
+            aggregation: output.aggregation,
+            batch_size,
+            batches_left: if output.aggregation.is_some() { 4 } else { 5 },
+        };
+        // Leave headroom for Spider's graph, input framing and child-job limits.
+        if rmp_serde::to_vec_named(&search)
+            .map_err(|e| Error::InvalidJobConfig(e.to_string()))?
+            .len()
+            <= 1024 * 1024
+        {
+            let (graph, input) = search.root_graph()?;
+            return Ok(Some(JobPlan {
+                graph,
+                input,
+                num_tasks: archive_count,
+            }));
+        }
+    }
+
     let (graph, input) = build_query_task_graph(
         job_id,
         &query_job_config.query,
         &query_job_config.output,
-        archives_to_search,
+        &archives_to_search,
     )?;
-    Ok(Some(JobPlan { graph, input }))
+    Ok(Some(JobPlan {
+        num_tasks: graph.get_num_tasks(),
+        graph,
+        input,
+    }))
 }

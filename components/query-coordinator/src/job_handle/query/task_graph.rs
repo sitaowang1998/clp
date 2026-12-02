@@ -1,18 +1,14 @@
 //! Construction of task graphs and their positional inputs for search queries.
 
-use std::collections::HashMap;
-use std::collections::hash_map::Entry;
-
 use clp_rust_utils::job_config::QueryJobId;
 use clp_rust_utils::job_config::QueryOutput;
 use clp_rust_utils::job_config::SearchQuery;
-use spider_core::task::DataTypeDescriptor;
+use clp_rust_utils::task_io::top_n::append_archive_tasks;
 use spider_core::task::ExecutionPolicy;
 use spider_core::task::TaskDescriptor;
 use spider_core::task::TaskGraph;
 use spider_core::task::TdlContext;
 use spider_core::task::TerminationTaskDescriptor;
-use spider_core::task::ValueTypeDescriptor;
 use spider_core::types::io::TaskGraphInput;
 use spider_core::types::io::TaskGraphInputBuilder;
 
@@ -39,20 +35,16 @@ use crate::job_handle::ArchiveMetadata;
 /// Returns an error if:
 ///
 /// * Forwards [`TaskGraph::new`]'s return values on failure.
-/// * Forwards [`ValueTypeDescriptor::struct_from_name`]'s return values on failure.
+/// * Forwards [`append_archive_tasks`]'s return values on failure.
 /// * Forwards [`TaskGraph::insert_task`]'s return values on failure.
-/// * Forwards [`TaskGraphInputBuilder::create_shared_input_payload`]'s return values on failure.
-/// * Forwards [`TaskGraphInputBuilder::append_shared_task_input`]'s return values on failure.
-/// * Forwards [`TaskGraphInputBuilder::append_task_input`]'s return values on failure.
 pub(super) fn build_query_task_graph(
     query_job_id: QueryJobId,
     query: &SearchQuery,
     output: &QueryOutput,
-    archives_to_search: Vec<(ArchiveMetadata, ExecutionPolicy)>,
+    archives_to_search: &[(ArchiveMetadata, ExecutionPolicy)],
 ) -> Result<(TaskGraph, TaskGraphInput), Error> {
     // NOTE: Keep these names and the input order in sync with the TDL package definitions.
     const CLP_TDL_PACKAGE_NAME: &str = "clp";
-    const QUERY_TASK_FUNC: &str = "query::clp_s_search";
 
     let commit_task = output.has_timeline().then(|| TerminationTaskDescriptor {
         tdl_context: TdlContext {
@@ -81,41 +73,17 @@ pub(super) fn build_query_task_graph(
     let mut graph = TaskGraph::new(commit_task, None)?;
 
     let mut inputs = TaskGraphInputBuilder::new();
-    let query_job_id_input = inputs.create_shared_input_payload(&query_job_id)?;
-    let query_input = inputs.create_shared_input_payload(query)?;
-    let output_input = inputs.create_shared_input_payload(output)?;
-    let mut dataset_inputs = HashMap::new();
-    for (archive, execution_policy) in archives_to_search {
-        graph.insert_task(TaskDescriptor {
-            tdl_context: TdlContext {
-                package: CLP_TDL_PACKAGE_NAME.to_owned(),
-                task_func: QUERY_TASK_FUNC.to_owned(),
-            },
-            execution_policy: Some(execution_policy),
-            inputs: vec![
-                DataTypeDescriptor::Value(ValueTypeDescriptor::int32()),
-                DataTypeDescriptor::Value(ValueTypeDescriptor::struct_from_name("SearchQuery")?),
-                DataTypeDescriptor::Value(ValueTypeDescriptor::struct_from_name("DatasetName")?),
-                DataTypeDescriptor::Value(ValueTypeDescriptor::struct_from_name("NonEmptyString")?),
-                DataTypeDescriptor::Value(ValueTypeDescriptor::struct_from_name("QueryOutput")?),
-            ],
-            outputs: vec![],
-            input_sources: None,
-        })?;
-        inputs.append_shared_task_input(query_job_id_input)?;
-        inputs.append_shared_task_input(query_input)?;
-        let dataset_input = match dataset_inputs.entry(archive.dataset) {
-            Entry::Occupied(entry) => *entry.get(),
-            Entry::Vacant(entry) => {
-                let input = inputs.create_shared_input_payload(entry.key())?;
-                *entry.insert(input)
-            }
-        };
-        inputs.append_shared_task_input(dataset_input)?;
-        inputs.append_task_input(&archive.uuid)?;
-        inputs.append_shared_task_input(output_input)?;
-    }
-
+    append_archive_tasks(
+        &mut graph,
+        &mut inputs,
+        query_job_id,
+        query,
+        output,
+        false,
+        archives_to_search
+            .iter()
+            .map(|(archive, policy)| (&archive.dataset, archive.uuid, policy)),
+    )?;
     Ok((graph, inputs.build()))
 }
 
@@ -175,7 +143,7 @@ mod tests {
             ..ExecutionPolicy::default()
         };
         let (graph, input) =
-            build_query_task_graph(job_id, &query, &output, vec![(archive, policy.clone())])
+            build_query_task_graph(job_id, &query, &output, &[(archive, policy.clone())])
                 .expect("build the fixture query task graph");
 
         assert_eq!(graph.get_num_tasks(), 1);
@@ -260,7 +228,7 @@ mod tests {
                 42,
                 &query,
                 &output,
-                vec![(
+                &[(
                     ArchiveMetadata {
                         uuid: "00000000-0000-0000-0000-000000000001".parse()?,
                         dataset: DatasetName::default(),
@@ -300,7 +268,7 @@ mod tests {
                 bucket_size_millisecs: PositiveI64::new(60_000).expect("60,000 is positive"),
             }),
         });
-        let (graph, inputs) = build_query_task_graph(42, &query, &output, vec![])?;
+        let (graph, inputs) = build_query_task_graph(42, &query, &output, &[])?;
         assert_eq!(graph.get_num_tasks(), 1);
         assert_eq!(graph.get_commit_task_descriptor(), None);
         assert_eq!(inputs.get_positional_inputs(), &[]);

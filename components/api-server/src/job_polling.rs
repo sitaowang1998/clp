@@ -49,7 +49,7 @@ pub async fn wait_for_status(
 /// The backoff between status reads. The initial delay is at least one millisecond, and each next
 /// delay doubles the previous one up to the configured maximum or the initial delay, whichever is
 /// greater.
-struct Backoff {
+pub struct Backoff {
     delay_ms: NonZeroU64,
     max_delay_ms: NonZeroU64,
 }
@@ -60,7 +60,7 @@ impl Backoff {
     /// # Returns
     ///
     /// A backoff initialized from `config`.
-    fn new(config: &QueryJobPollingConfig) -> Self {
+    pub fn new(config: &QueryJobPollingConfig) -> Self {
         let delay_ms = NonZeroU64::new(config.initial_backoff_ms).unwrap_or(NonZeroU64::MIN);
         let max_delay_ms = NonZeroU64::new(config.max_backoff_ms)
             .unwrap_or(delay_ms)
@@ -76,7 +76,7 @@ impl Backoff {
     /// # Returns
     ///
     /// The delay before the next status read.
-    fn next_delay(&mut self) -> Duration {
+    pub fn next_delay(&mut self) -> Duration {
         const BACKOFF_FACTOR: NonZeroU64 = NonZeroU64::new(2).expect("the factor is nonzero");
 
         let delay = Duration::from_millis(self.delay_ms.get());

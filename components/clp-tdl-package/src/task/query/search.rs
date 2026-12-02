@@ -43,13 +43,13 @@ use crate::task::utils::upload_file_to_s3;
 ///
 /// * [`anyhow::Error`] if:
 ///   * The configured storage engine is not [`StorageEngine::ClpS`].
-///   * `ctx.task_id` isn't a [`TaskId::Index`].
+///   * `ctx.task` isn't a [`TaskId::Index`].
 /// * Forwards [`ArchiveDescriptor::resolve`]'s return values on failure.
 /// * Forwards [`ResultsFile::create`]'s return values on failure.
 /// * Forwards [`run_clp_s_search`]'s return values on failure.
 /// * Forwards [`ResultsFile::publish`]'s return values on failure.
 pub(super) fn search(
-    ctx: &spider_tdl::TaskContext,
+    ctx: &crate::task::TaskIdentity,
     config: &SpiderTaskExecutorConfig,
     query_job_id: QueryJobId,
     query: &SearchQuery,
@@ -60,17 +60,17 @@ pub(super) fn search(
     if StorageEngine::ClpS != config.package.storage_engine {
         anyhow::bail!("the clp-s query task requires the `clp-s` storage engine");
     }
-    let TaskId::Index(task_index) = ctx.task_id else {
+    let TaskId::Index(task_index) = ctx.task else {
         anyhow::bail!(
             "the clp-s query task requires a task index, got task ID {}",
-            ctx.task_id
+            ctx.task
         );
     };
 
     tracing::info!(
-        job_id = % ctx.job_id,
-        task_id = % ctx.task_id,
-        task_instance_id = % ctx.task_instance_id,
+        job_id = % ctx.job,
+        task_id = % ctx.task,
+        task_instance_id = % ctx.instance,
         query_job_id = % query_job_id,
         dataset = % dataset,
         archive_uuid = % archive_uuid,
@@ -83,9 +83,9 @@ pub(super) fn search(
         ArchiveDescriptor::resolve(&runtime, clp_home, config, dataset, archive_uuid).inspect_err(
             |e| {
                 tracing::error!(
-                    job_id = % ctx.job_id,
-                    task_id = % ctx.task_id,
-                    task_instance_id = % ctx.task_instance_id,
+                    job_id = % ctx.job,
+                    task_id = % ctx.task,
+                    task_instance_id = % ctx.instance,
                     query_job_id = % query_job_id,
                     error = % e,
                     "Failed to resolve the archive input."
@@ -96,9 +96,9 @@ pub(super) fn search(
         QueryOutput::File {} => Some(
             ResultsFile::create(clp_home, config, query_job_id, archive_uuid).inspect_err(|e| {
                 tracing::error!(
-                    job_id = % ctx.job_id,
-                    task_id = % ctx.task_id,
-                    task_instance_id = % ctx.task_instance_id,
+                    job_id = % ctx.job,
+                    task_id = % ctx.task,
+                    task_instance_id = % ctx.instance,
                     query_job_id = % query_job_id,
                     error = % e,
                     "Failed to create the query results file's directories."
@@ -125,9 +125,9 @@ pub(super) fn search(
     if let Some(results_file) = results_file {
         results_file.publish(&runtime).inspect_err(|e| {
             tracing::error!(
-                job_id = % ctx.job_id,
-                task_id = % ctx.task_id,
-                task_instance_id = % ctx.task_instance_id,
+                job_id = % ctx.job,
+                task_id = % ctx.task,
+                task_instance_id = % ctx.instance,
                 query_job_id = % query_job_id,
                 error = % e,
                 "Failed to publish the query results file."
@@ -136,13 +136,66 @@ pub(super) fn search(
     }
 
     tracing::info!(
-        job_id = % ctx.job_id,
-        task_id = % ctx.task_id,
-        task_instance_id = % ctx.task_instance_id,
+        job_id = % ctx.job,
+        task_id = % ctx.task,
+        task_instance_id = % ctx.instance,
         query_job_id = % query_job_id,
         "clp-s query task completed successfully.",
     );
     Ok(())
+}
+
+pub(super) fn count_timeline(
+    config: &SpiderTaskExecutorConfig,
+    query_job_id: QueryJobId,
+    query: &SearchQuery,
+    archive_uuid: ArchiveUuid,
+    dataset: &DatasetName,
+    output: &QueryOutput,
+) -> anyhow::Result<()> {
+    let QueryOutput::ResultsCache(output) = output else {
+        anyhow::bail!("a timeline requires results-cache output");
+    };
+    let Some(Aggregation::CountByTime {
+        bucket_size_millisecs,
+    }) = output.aggregation
+    else {
+        anyhow::bail!("a timeline requires count-by-time aggregation");
+    };
+    anyhow::ensure!(
+        config.package.storage_engine == StorageEngine::ClpS,
+        "a timeline requires clp-s"
+    );
+    let home = clp_home();
+    let archive = ArchiveDescriptor::resolve(&runtime(), home, config, dataset, archive_uuid)?;
+    let command = build_clp_s_query_command(&clp_binary_path(home, "clp-s"), &archive, query);
+    tracing::info!(query_job_id, %dataset, %archive_uuid, "Counting archive timeline.");
+    run_clp_s_search(&mut timeline_command(
+        command,
+        &config.results_cache,
+        query_job_id,
+        dataset.as_str(),
+        bucket_size_millisecs,
+    ))
+}
+
+fn timeline_command(
+    mut command: Command,
+    results_cache: &ResultsCache,
+    query_job_id: QueryJobId,
+    dataset: &str,
+    bucket_size_millisecs: clp_rust_utils::types::PositiveI64,
+) -> Command {
+    command
+        .arg("--count-by-time")
+        .arg(bucket_size_millisecs.get().to_string())
+        .args(build_clp_s_results_cache_output_args(
+            results_cache,
+            None,
+            &timeline::collection_name(query_job_id),
+            dataset,
+        ));
+    command
 }
 
 /// The file that clp-s's `file` output handler writes one archive's query results to, staged under
@@ -332,17 +385,13 @@ fn build_clp_s_commands(
                 bucket_size_millisecs,
             }) = output.aggregation
             {
-                let mut timeline_command = create_query_command();
-                timeline_command
-                    .arg("--count-by-time")
-                    .arg(bucket_size_millisecs.get().to_string())
-                    .args(build_clp_s_results_cache_output_args(
-                        results_cache,
-                        None,
-                        &timeline::collection_name(query_job_id),
-                        dataset,
-                    ));
-                commands.push(timeline_command);
+                commands.push(timeline_command(
+                    create_query_command(),
+                    results_cache,
+                    query_job_id,
+                    dataset,
+                    bucket_size_millisecs,
+                ));
             }
             commands
         }
@@ -547,9 +596,7 @@ mod tests {
     use clp_rust_utils::types::non_empty_string::ExpectedNonEmpty;
     use non_empty_string::NonEmptyString;
     use spider_core::types::id::JobId;
-    use spider_core::types::id::ResourceGroupId;
     use spider_core::types::id::TaskId;
-    use spider_tdl::TaskContext;
 
     use super::ResultsFile;
     use super::ResultsFileDestination;
@@ -557,6 +604,7 @@ mod tests {
     use super::build_clp_s_query_command;
     use super::build_clp_s_results_cache_output_args;
     use super::search;
+    use crate::task::TaskIdentity;
     use crate::task::query::archive_input::ArchiveDescriptor;
     use crate::task::query::archive_input::base_s3_config;
 
@@ -622,20 +670,13 @@ mod tests {
 
     /// # Returns
     ///
-    /// A [`TaskContext`] for a non-commit task.
-    ///
-    /// # Panics
-    ///
-    /// Panics if [`TaskContext::new`] returns an error.
-    fn task_context() -> TaskContext {
-        TaskContext::new(
-            JobId::random(),
-            TaskId::Index(0),
-            1,
-            ResourceGroupId::random(),
-            None,
-        )
-        .expect("a non-commit task context without graph outputs is valid")
+    /// A task identity for a non-commit task.
+    fn task_context() -> TaskIdentity {
+        TaskIdentity {
+            job: JobId::random(),
+            task: TaskId::Index(0),
+            instance: 1,
+        }
     }
 
     /// # Returns
@@ -1021,14 +1062,11 @@ mod tests {
             },
             ..SpiderTaskExecutorConfig::default()
         };
-        let cleanup_task_context = TaskContext::new(
-            JobId::random(),
-            TaskId::Cleanup,
-            1,
-            ResourceGroupId::random(),
-            None,
-        )
-        .expect("a cleanup task context without graph outputs is valid");
+        let cleanup_task_context = TaskIdentity {
+            job: JobId::random(),
+            task: TaskId::Cleanup,
+            instance: 1,
+        };
 
         let error = search(
             &cleanup_task_context,

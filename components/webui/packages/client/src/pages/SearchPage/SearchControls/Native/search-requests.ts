@@ -53,7 +53,8 @@ const handleQuerySubmit = (payload: QueryJobCreation) => {
     if (
         store.searchUiState !== SEARCH_UI_STATE.DEFAULT &&
         store.searchUiState !== SEARCH_UI_STATE.DONE &&
-        store.searchUiState !== SEARCH_UI_STATE.FAILED
+        store.searchUiState !== SEARCH_UI_STATE.FAILED &&
+        store.searchUiState !== SEARCH_UI_STATE.CANCELLED
 
     ) {
         console.error("Cannot submit query while existing query is in progress.");
@@ -116,9 +117,11 @@ const handleQueryCancel = (jobId: number) => {
         return;
     }
 
-    store.updateSearchUiState(SEARCH_UI_STATE.DONE);
     cancelQuery(jobId)
         .then(() => {
+            if (useSearchStore.getState().searchJobId === jobId.toString()) {
+                store.updateSearchUiState(SEARCH_UI_STATE.CANCELLED);
+            }
             console.debug("Query cancelled successfully");
         })
         .catch((err: unknown) => {

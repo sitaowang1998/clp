@@ -1,4 +1,4 @@
-//! Retrieval of the results of completed query jobs.
+//! Retrieval of published search results.
 
 use std::num::NonZeroU32;
 use std::pin::Pin;
@@ -8,8 +8,15 @@ use clp_rust_utils::aws::AWS_DEFAULT_REGION;
 use clp_rust_utils::clp_config::package::config::StreamOutputStorage;
 use clp_rust_utils::job_config::QueryOutput;
 use clp_rust_utils::job_config::ResultsCacheOutput;
+use clp_rust_utils::job_config::search_document_filter;
 use futures::Stream;
 use futures::StreamExt;
+use mongodb::Collection;
+use mongodb::bson::Document;
+use mongodb::options::CollectionOptions;
+use mongodb::options::ReadConcern;
+use mongodb::options::ReadPreference;
+use mongodb::options::SelectionCriteria;
 use pin_project_lite::pin_project;
 use serde::Deserialize;
 
@@ -17,7 +24,8 @@ use crate::client::Client;
 use crate::error::ClientError;
 
 impl Client {
-    /// Asynchronously fetches the results of a completed query job.
+    /// Fetches the results of a query job. When `early_hits` is set, a combined top-N and timeline
+    /// query can serve its completed hits before timeline completion.
     ///
     /// # Returns
     ///
@@ -34,6 +42,7 @@ impl Client {
     /// * [`ClientError::QueryResultsNotStored`] if the job is configured to stream its results to a
     ///   network listener, which means they're not stored.
     /// * Forwards [`Client::wait_for_query_success`]'s return values on failure.
+    /// * Forwards [`Client::wait_for_published_hits`]'s return values on failure.
     /// * Forwards [`Client::get_job_config`]'s return values on failure.
     /// * Forwards [`Client::fetch_results_from_mongo`]'s return values on failure.
     /// * Forwards [`Client::fetch_results_from_s3`]'s return values on failure.
@@ -42,6 +51,7 @@ impl Client {
         query_job_id: u64,
         raw_docs: bool,
         sorted: bool,
+        early_hits: bool,
     ) -> Result<
         SearchResultStream<
             impl Stream<Item = Result<String, ClientError>> + use<>,
@@ -53,10 +63,31 @@ impl Client {
         let output = self.get_job_config(query_job_id).await?.output;
         match output {
             QueryOutput::ResultsCache(ResultsCacheOutput {
-                max_num_results, ..
+                max_num_results,
+                aggregation,
             }) => {
-                self.wait_for_query_success(query_job_id).await?;
-                self.fetch_results_from_mongo(query_job_id, max_num_results, raw_docs, sorted)
+                let early_hits = early_hits && max_num_results.is_some() && aggregation.is_some();
+                let options = if early_hits {
+                    CollectionOptions::builder()
+                        .selection_criteria(SelectionCriteria::ReadPreference(
+                            ReadPreference::Primary,
+                        ))
+                        .read_concern(ReadConcern::local())
+                        .build()
+                } else {
+                    CollectionOptions::default()
+                };
+                let collection = self
+                    .mongodb_client
+                    .database(&self.config.results_cache.db_name)
+                    .collection_with_options(&query_job_id.to_string(), options);
+                if early_hits {
+                    self.wait_for_published_hits(query_job_id, &collection)
+                        .await?;
+                } else {
+                    self.wait_for_query_success(query_job_id).await?;
+                }
+                Self::fetch_results_from_mongo(&collection, max_num_results, raw_docs, sorted)
                     .await
                     .map(|inner| SearchResultStream::Mongo { inner })
             }
@@ -252,17 +283,11 @@ impl Client {
     ///
     /// * Forwards [`mongodb::Collection::find`]'s return values on failure.
     async fn fetch_results_from_mongo(
-        &self,
-        query_job_id: u64,
+        collection: &Collection<Document>,
         max_num_results: Option<NonZeroU32>,
         raw_docs: bool,
         sorted: bool,
     ) -> Result<impl Stream<Item = Result<String, ClientError>> + use<>, ClientError> {
-        let database = self
-            .mongodb_client
-            .database(&self.config.results_cache.db_name);
-        let collection: mongodb::Collection<mongodb::bson::Document> =
-            database.collection(&query_job_id.to_string());
         let mut find_options = mongodb::options::FindOptions::default();
         if let Some(limit) = max_num_results {
             find_options.limit = Some(i64::from(limit.get()));
@@ -274,12 +299,7 @@ impl Client {
             });
         }
         let cursor = collection
-            .find(mongodb::bson::doc! {
-                "_id": { "$type": "object" },
-                "_id.log_event_idx": { "$type": ["int", "long"] },
-                "_id.timestamp": { "$exists": false },
-                "count": { "$exists": false },
-            })
+            .find(search_document_filter())
             .with_options(find_options)
             .await?;
 

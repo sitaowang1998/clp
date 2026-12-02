@@ -9,6 +9,9 @@ import {
  * Options for `useQueryResults`.
  */
 interface UseQueryResultsOptions<T> extends Omit<UseQueryResultStreamOptions<T>, "fetchResponse"> {
+    /** Whether to read final hits while a combined query is still computing its timeline. */
+    earlyHits?: boolean;
+
     /**
      * Whether to request raw result documents (including metadata) rather than just log
      * messages. Only applies to query jobs whose results are buffered in MongoDB.
@@ -47,6 +50,7 @@ const useQueryResults = <T>(
             params: {
                 path: {query_job_id: Number(id)},
                 query: {
+                    early_hits: options.earlyHits ?? false,
                     raw_docs: options.rawDocs ?? false,
                     sorted: options.sorted ?? false,
                 },

@@ -145,7 +145,7 @@ impl JobLifecycle {
         resource_group_id: ResourceGroupId,
         job_plan: JobPlan,
     ) -> Result<SpiderJobId, Error> {
-        let num_tasks = job_plan.graph.get_num_tasks();
+        let num_tasks = job_plan.num_tasks;
         let num_tasks = i32::try_from(num_tasks).map_err(|_| Error::TooManyTasks(num_tasks))?;
         let spider_job_id = submitter
             .submit_job(resource_group_id, &job_plan.graph, &job_plan.input)
@@ -585,6 +585,7 @@ mod tests {
             })
             .expect("insert one task");
         let job_plan = JobPlan {
+            num_tasks: graph.get_num_tasks(),
             graph,
             input: TaskGraphInputBuilder::new().build(),
         };
