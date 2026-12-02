@@ -1,0 +1,200 @@
+{
+  "events": {
+    "alpha": [
+      {
+        "timestamp": 7,
+        "tag": "A1"
+      },
+      {
+        "timestamp": -5,
+        "tag": "A2"
+      }
+    ],
+    "beta": [
+      {
+        "timestamp": -20,
+        "tag": "B1"
+      },
+      {
+        "tag": "B2"
+      }
+    ]
+  },
+  "archives": [
+    {
+      "dataset": "alpha",
+      "id": "01a23909-32e2-7179-80f9-2c551778099a",
+      "end_timestamp": 7000
+    },
+    {
+      "dataset": "beta",
+      "id": "01a23909-4d1c-714a-801f-89f8387a7786",
+      "end_timestamp": -20000
+    }
+  ],
+  "expected_hits": [
+    {
+      "dataset": "alpha",
+      "archive_id": "01a23909-32e2-7179-80f9-2c551778099a",
+      "index": 0,
+      "timestamp": 7000
+    },
+    {
+      "dataset": "beta",
+      "archive_id": "01a23909-4d1c-714a-801f-89f8387a7786",
+      "index": 1,
+      "timestamp": 0
+    }
+  ],
+  "expected_buckets": [
+    {
+      "_id": -20000,
+      "count": 1
+    },
+    {
+      "_id": -5000,
+      "count": 1
+    },
+    {
+      "_id": 0,
+      "count": 1
+    },
+    {
+      "_id": 7000,
+      "count": 1
+    }
+  ],
+  "runs": [
+    {
+      "plan": "flat",
+      "hit_scans": [
+        "alpha",
+        "beta"
+      ],
+      "checks": [],
+      "hits": [
+        {
+          "dataset": "alpha",
+          "archive_id": "01a23909-32e2-7179-80f9-2c551778099a",
+          "index": 0,
+          "timestamp": 7000
+        },
+        {
+          "dataset": "beta",
+          "archive_id": "01a23909-4d1c-714a-801f-89f8387a7786",
+          "index": 1,
+          "timestamp": 0
+        }
+      ],
+      "buckets": [
+        {
+          "_id": -20000,
+          "count": 1
+        },
+        {
+          "_id": -5000,
+          "count": 1
+        },
+        {
+          "_id": 0,
+          "count": 1
+        },
+        {
+          "_id": 7000,
+          "count": 1
+        }
+      ]
+    },
+    {
+      "plan": "batched",
+      "hit_scans": [
+        "alpha",
+        "beta"
+      ],
+      "checks": [
+        {
+          "nth": -5000,
+          "upper_bound": 0,
+          "stopped": false
+        }
+      ],
+      "hits": [
+        {
+          "dataset": "alpha",
+          "archive_id": "01a23909-32e2-7179-80f9-2c551778099a",
+          "index": 0,
+          "timestamp": 7000
+        },
+        {
+          "dataset": "beta",
+          "archive_id": "01a23909-4d1c-714a-801f-89f8387a7786",
+          "index": 1,
+          "timestamp": 0
+        }
+      ],
+      "buckets": [
+        {
+          "_id": -20000,
+          "count": 1
+        },
+        {
+          "_id": -5000,
+          "count": 1
+        },
+        {
+          "_id": 0,
+          "count": 1
+        },
+        {
+          "_id": 7000,
+          "count": 1
+        }
+      ]
+    },
+    {
+      "plan": "raw-bound",
+      "hit_scans": [
+        "alpha"
+      ],
+      "checks": [
+        {
+          "nth": -5000,
+          "upper_bound": -20000,
+          "stopped": true
+        }
+      ],
+      "hits": [
+        {
+          "dataset": "alpha",
+          "archive_id": "01a23909-32e2-7179-80f9-2c551778099a",
+          "index": 0,
+          "timestamp": 7000
+        },
+        {
+          "dataset": "alpha",
+          "archive_id": "01a23909-32e2-7179-80f9-2c551778099a",
+          "index": 1,
+          "timestamp": -5000
+        }
+      ],
+      "buckets": [
+        {
+          "_id": -20000,
+          "count": 1
+        },
+        {
+          "_id": -5000,
+          "count": 1
+        },
+        {
+          "_id": 0,
+          "count": 1
+        },
+        {
+          "_id": 7000,
+          "count": 1
+        }
+      ]
+    }
+  ]
+}
