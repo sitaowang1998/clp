@@ -1,0 +1,213 @@
+{
+  "restarted": [
+    "CLP coordinator",
+    "Spider storage",
+    "scheduler",
+    "4 execution managers"
+  ],
+  "retained": [
+    "CLP API",
+    "MariaDB",
+    "MongoDB"
+  ],
+  "job": 275,
+  "root": 1241,
+  "before_restart": {
+    "clp_status": 1,
+    "spider_jobs": [
+      {
+        "id": 1241,
+        "parent_id": null,
+        "root_id": null,
+        "state": "BlockingOnChildren"
+      },
+      {
+        "id": 1242,
+        "parent_id": 1241,
+        "root_id": 1241,
+        "state": "Succeeded"
+      },
+      {
+        "id": 1243,
+        "parent_id": 1241,
+        "root_id": 1241,
+        "state": "Running"
+      },
+      {
+        "id": 1244,
+        "parent_id": 1242,
+        "root_id": 1241,
+        "state": "Succeeded"
+      },
+      {
+        "id": 1245,
+        "parent_id": 1244,
+        "root_id": 1241,
+        "state": "Succeeded"
+      }
+    ]
+  },
+  "while_stopped": {
+    "clp_status": 1,
+    "spider_jobs": [
+      {
+        "id": 1241,
+        "parent_id": null,
+        "root_id": null,
+        "state": "BlockingOnChildren"
+      },
+      {
+        "id": 1242,
+        "parent_id": 1241,
+        "root_id": 1241,
+        "state": "Succeeded"
+      },
+      {
+        "id": 1243,
+        "parent_id": 1241,
+        "root_id": 1241,
+        "state": "Running"
+      },
+      {
+        "id": 1244,
+        "parent_id": 1242,
+        "root_id": 1241,
+        "state": "Succeeded"
+      },
+      {
+        "id": 1245,
+        "parent_id": 1244,
+        "root_id": 1241,
+        "state": "Succeeded"
+      }
+    ]
+  },
+  "after_reattach": {
+    "clp_status": 3,
+    "spider_jobs": [
+      {
+        "id": 1241,
+        "parent_id": null,
+        "root_id": null,
+        "state": "BlockingOnChildren"
+      },
+      {
+        "id": 1242,
+        "parent_id": 1241,
+        "root_id": 1241,
+        "state": "Succeeded"
+      },
+      {
+        "id": 1243,
+        "parent_id": 1241,
+        "root_id": 1241,
+        "state": "Running"
+      },
+      {
+        "id": 1244,
+        "parent_id": 1242,
+        "root_id": 1241,
+        "state": "Succeeded"
+      },
+      {
+        "id": 1245,
+        "parent_id": 1244,
+        "root_id": 1241,
+        "state": "Succeeded"
+      }
+    ]
+  },
+  "storage_errors_after_reattach": [
+    {
+      "message": "Internal error in the cache layer. Cancelling service.",
+      "error": "job not found: Id { raw: 1241, _marker: PhantomData<spider_core::types::id::JobIdMarker> }",
+      "service": "JobOrchestration",
+      "tag": "start_job"
+    },
+    {
+      "message": "The storage service shut down on a fatal error."
+    }
+  ],
+  "second_startup_before_control": true,
+  "post_restart_control_job": 276,
+  "post_restart_control_status": 2,
+  "post_restart_control_hit_digest": "c69b78ba1514a15c98e382ac945c323e450c29c6678ba3033fdca3badb52146e",
+  "samples_after_control_seconds": [
+    0,
+    15
+  ],
+  "post_restart_samples": [
+    {
+      "clp_status": 3,
+      "spider_jobs": [
+        {
+          "id": 1241,
+          "parent_id": null,
+          "root_id": null,
+          "state": "BlockingOnChildren"
+        },
+        {
+          "id": 1242,
+          "parent_id": 1241,
+          "root_id": 1241,
+          "state": "Succeeded"
+        },
+        {
+          "id": 1243,
+          "parent_id": 1241,
+          "root_id": 1241,
+          "state": "Succeeded"
+        },
+        {
+          "id": 1244,
+          "parent_id": 1242,
+          "root_id": 1241,
+          "state": "Succeeded"
+        },
+        {
+          "id": 1245,
+          "parent_id": 1244,
+          "root_id": 1241,
+          "state": "Succeeded"
+        }
+      ]
+    },
+    {
+      "clp_status": 3,
+      "spider_jobs": [
+        {
+          "id": 1241,
+          "parent_id": null,
+          "root_id": null,
+          "state": "BlockingOnChildren"
+        },
+        {
+          "id": 1242,
+          "parent_id": 1241,
+          "root_id": 1241,
+          "state": "Succeeded"
+        },
+        {
+          "id": 1243,
+          "parent_id": 1241,
+          "root_id": 1241,
+          "state": "Succeeded"
+        },
+        {
+          "id": 1244,
+          "parent_id": 1242,
+          "root_id": 1241,
+          "state": "Succeeded"
+        },
+        {
+          "id": 1245,
+          "parent_id": 1244,
+          "root_id": 1241,
+          "state": "Succeeded"
+        }
+      ]
+    }
+  ],
+  "original_early_hits_identical_after_restart": true,
+  "original_hit_count": 50
+}

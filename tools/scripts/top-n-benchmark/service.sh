@@ -20,7 +20,8 @@ topn_clp and topn_spider, initialize CLP's schema, then register the fixtures.
 Run 'service.sh spider' and 'service.sh api' as separate foreground processes. Spider runs four
 execution managers by default (WORKERS overrides this). The HTTP benchmark starts one coordinator
 at a time via '--coordinator-command bash <absolute-path-to-service.sh> coordinator'.
-A batch size of zero selects the flat baseline. The benchmark sets CLP_TOP_N_BATCH_SIZE per block.
+A batch size of zero selects the flat baseline. A positive size selects adaptive batching;
+CLP_TOP_N_BATCH_POLICY=fixed selects the fixed reference. The HTTP driver sets these per block.
 HELP
 }
 

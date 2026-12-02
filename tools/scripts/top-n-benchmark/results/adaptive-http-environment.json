@@ -1,0 +1,52 @@
+{
+  "environment": {
+    "kernel": "5.15.0-191-generic",
+    "architecture": "x86_64",
+    "logical_cpus_available": 32,
+    "mariadb": "10.11.16-MariaDB-ubu2204",
+    "mongodb": "8.0.21",
+    "spider_revision": "56de3d7cd33770700b0e4034166c50bb240dd83f"
+  },
+  "sha256": {
+    "clp-s": "2eae58ca4465f886a6ea45a113e2ea439026bb259500211d38c5c47cf1640aba",
+    "query-coordinator": "50ed89b802b633d0620e8c801a88fb8fc2da0316a6259866b34adfc06ff67bc5",
+    "api_server": "480762162c0f7706f74083b0d1312ce87a96e47e8e440b1c2ef8f2e1d3cb3e5f",
+    "libclp_tdl_package.so": "48942fb68ff19cc81347be8aea933e5ba6a2f21835ead26b5e8f9a68013b5431",
+    "spider-storage": "27cbdb5939bcfcb802747bda5a899fd7c2d80940c904b798c5e7e2650cd12734",
+    "spider-scheduler": "a878e1a59cfd9c1f4ad9c6a71eba34b4830def1026a3b35956716aa66d50a37f",
+    "spider-execution-manager": "77f628879fd13ed45c63967f0b7b01f5273ff4f41c47cb6cebab45155df55f61",
+    "spider-task-executor": "c6db41a2573f174e3ab470b9a0682f59f182fbb65c952d6f085215527b9160a6"
+  },
+  "fixture_manifest_sha256": "2c2ad4498b34b0fab3ed91f244c2aab7ed4cac0be2696a2f5d7cbae1e7181175",
+  "workers": 4,
+  "initial_width": 2,
+  "measured_repetitions_per_policy_case": 6,
+  "warmups_per_policy_case": 1,
+  "polling_ms": {
+    "job_polling_interval_millisecs": 20,
+    "result_polling_interval_millisecs": 20
+  },
+  "api_polling_ms": {
+    "initial_backoff": 10,
+    "max_backoff": 20
+  },
+  "archive_rank": "One-based, per dataset, ordered by descending max(end_timestamp,0), breaking ties by ascending archive UUID.",
+  "batch_widths": "Number of query::clp_s_search tasks in each persisted Spider job graph, ordered by job ID; collected after the stream and SQL terminal timing.",
+  "wiredtiger_cache_gib": 1,
+  "discarded_attempts": [
+    {
+      "phase": "warmup",
+      "reason": "Workers started before the final task-package relink. Cold restart confirmed the sparse workload submitted [2,8,14] rather than [2,22]."
+    },
+    {
+      "phase": "combined HTTP trial 2",
+      "completed_queries": 56,
+      "failed_job": 77,
+      "reason": "Before cache-size adjustment, MongoDB 8.0.21 exited with Docker status 139 during workload execution. No Docker OOM event was observed. Its disposable container had auto-removal enabled; the underlying cause is unknown. The entire timed suite was restarted with a fresh cache."
+    }
+  ],
+  "timed_suite_job_ids_including_warmups": [
+    78,
+    266
+  ]
+}
