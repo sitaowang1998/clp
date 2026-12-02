@@ -1,0 +1,28 @@
+{
+  "dense": {
+    "hit_digest": "c69b78ba1514a15c98e382ac945c323e450c29c6678ba3033fdca3badb52146e",
+    "timeline_digest": "b8e13bc504856305808696f1f0891edcd10c727dcf4a40df0facb12d826874f9"
+  },
+  "sparse": {
+    "hit_digest": "3e55d1d29daa967bded949e2e51a5a31a3739c2ad2b577277780ae7d252b8377",
+    "timeline_digest": "1e4e4d60c569c9091cb89a58aacff90b4347c3621a21dabc7d0c61b7ff7968c5"
+  },
+  "tie": {
+    "hit_digest": "3f6c1b06fbefa6e01cc816f316f6645bcf6c3e1bf82f82fb6a384eee550a8b3f",
+    "timeline_digest": "e8b2a988d48e13d5db783d9ce4913d2dbf468064e650bcd450266ee7decac904"
+  },
+  "empty": {
+    "hit_digest": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "timeline_digest": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+  },
+  "late_dense": {
+    "hit_digest": "a9d2b850d15a4c53a4f6b455b5a513dc40dd5c7ba85f4ad2c0a6d7332a4a0f41",
+    "timeline_digest": "1279da4b6f10343f66a4b5576211a0d7358608b4ca6144ffd5f97ad8b60bccc0"
+  },
+  "hdfs_all": {
+    "timeline_digest": "27da8145d34c69c71a19712089a421755ab2e176e957ca833b12132f28dc0f59"
+  },
+  "hdfs_error": {
+    "timeline_digest": "ff764c1e839c7b909cfd0e70bf8702fcd3c814949e87be111a9baea0f3aa746f"
+  }
+}

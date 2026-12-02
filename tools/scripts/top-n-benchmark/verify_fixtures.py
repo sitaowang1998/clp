@@ -6,7 +6,7 @@ import json
 from collections import Counter
 from pathlib import Path
 
-from run import BUCKET_MS, CASES, digest
+from run import BUCKET_MS, CASES, digest, LATE_DENSE_WORKER
 
 
 def _buckets(counts: Counter) -> str:
@@ -20,6 +20,7 @@ def _controlled(case: str, archives: list[dict]) -> dict:
         size = archive["events"]
         indices = {
             "dense": range(0, size, 8),
+            "late_dense": range(size) if index == LATE_DENSE_WORKER else [],
             "sparse": [0] if index == 0 else [],
             "tie": [size - 1],
             "empty": [],
@@ -73,9 +74,11 @@ def main() -> None:
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     datasets = json.loads(args.manifest.read_text())
+    available = {json.loads(line)["case"] for line in args.engine.read_text().splitlines()}
     expected = {
         case: _controlled(case, datasets["topncontrolled"])
-        for case in ["dense", "sparse", "tie", "empty"]
+        for case in ["dense", "sparse", "tie", "empty", "late_dense"]
+        if case != "late_dense" or case in available
     }
     if args.hdfs_ingest:
         expected |= _hdfs({a["id"] for a in datasets["topnhdfs"]}, args.hdfs_ingest)
