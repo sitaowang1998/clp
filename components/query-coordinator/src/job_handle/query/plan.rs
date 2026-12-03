@@ -73,16 +73,17 @@ pub async fn plan(
             })
             .collect();
         archives.sort_by_key(|archive| Reverse(archive.upper_bound));
-        let (previous_hit_count, constant_width) = match std::env::var("CLP_TOP_N_BATCH_POLICY").as_deref() {
-            Ok("constant") => (None, true),
-            Ok("fixed") => (None, false),
-            Ok("adaptive") | Err(std::env::VarError::NotPresent) => (Some(0), false),
-            _ => {
-                return Err(Error::InvalidConfiguration(
-                    "CLP_TOP_N_BATCH_POLICY must be adaptive, fixed or constant".to_owned(),
-                ));
-            }
-        };
+        let (previous_hit_count, constant_width) =
+            match std::env::var("CLP_TOP_N_BATCH_POLICY").as_deref() {
+                Ok("constant") => (None, true),
+                Ok("fixed") => (None, false),
+                Ok("adaptive") | Err(std::env::VarError::NotPresent) => (Some(0), false),
+                _ => {
+                    return Err(Error::InvalidConfiguration(
+                        "CLP_TOP_N_BATCH_POLICY must be adaptive, fixed or constant".to_owned(),
+                    ));
+                }
+            };
         let search = TopNSearch {
             job_id,
             query: query_job_config.query.clone(),
