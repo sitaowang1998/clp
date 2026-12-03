@@ -19,14 +19,173 @@ for fixed and delivered the table later in all six pairs.
 storage with a parent blocked on its children caused storage to shut down during reattachment.
 CLP marked that query failed. Its 50 already published hits remained readable.
 
-## 1. Implementation exercised
+## 1. Detailed changelist
 
-| Revision | Change used in this evaluation |
-| --- | --- |
-| `261f2956` | Coordinator selects the tree, the TDL package builds hit and timeline children, the API accepts an early hit read and the WebUI renders the two outcomes independently. Includes the fixed-doubling policy. |
-| `60deaa13`, `55207d06` | Original fixed-policy benchmark, publication and retry checks, two-dataset timestamp fixture and blocked-root restart. |
-| `5ea03d00` | Adds the bounded MongoDB hit summary, sizes underfilled batches from the latest yield and trims ineligible archives once N hits exist. |
-| `7cfe074c`, `056a137e` | Add the adaptive archive-engine comparison and the three-policy HTTP comparison, persist batch widths, and repeat fault and recovery checks on the adaptive implementation. |
+The diff from `90b89523` to the measured revision `056a137e` covers **70 files,
++4,760/−206**, excluding the two root Markdown documents. Of these, 30 files belong to the
+benchmark harness and its saved evidence. The file and line counts below use that same range.
+
+### Query coordinator · 5 files, +91/−53
+
+- `query/plan.rs` adds the finite results-cache plan. It reuses the existing archive selector,
+  copies each entry's dataset, UUID and execution policy, clamps the timestamp bound at zero,
+  and orders archives across datasets. It applies the first-width, policy, archive-count
+  and serialized-size checks before submitting a tree. Empty selections, flat fallbacks,
+  one-batch hit-only queries and one-batch combined queries have distinct planner paths.
+  An invalid policy for a tree candidate returns `InvalidConfiguration`. [Planner](components/query-coordinator/src/job_handle/query/plan.rs)
+- `JobPlan` now carries `num_tasks`. The lifecycle writes this value on submission. A tree
+  reports the number of selected archives even when its root has only one regular task.
+  The flat graph builder calls the same `append_archive_tasks` as the tree to preserve
+  positional inputs, policy and payload sharing for existing callers.
+  [Job lifecycle](components/query-coordinator/src/job_handle/lifecycle.rs) · [Flat graph builder](components/query-coordinator/src/job_handle/query/task_graph.rs)
+
+### Shared Rust query types and graph construction · 4 files, +504/−0
+
+- `clp-rust-utils` adds the `spider-core` dependency and the `task_io::top_n` module.
+  `SearchArchive` freezes each selected input. `TopNSearch` serializes the query and remaining
+  selection so a worker can build the next graph from its task input. `root_graph`,
+  `hit_graph`, `cutoff_graph` and `timeline_graph` construct the four shapes used by the
+  planner and worker. The archive-task builder shares job, query and output payloads and
+  interns each dataset input. [Graph and task inputs](components/clp-rust-libs/clp-rust-utils/src/task_io/top_n.rs)
+- The adaptive revision adds `HitProgress` and a trailing optional `previous_hit_count`.
+  `adapt_batch` estimates width from the last batch's distinct hit yield while under N
+  and truncates the ineligible suffix once full. The final depth consumes every remaining
+  eligible archive. A missing field in previously serialized input decodes as fixed doubling.
+  The module tests cover the old input layout, rounding, empty batches, ties, depth exhaustion
+  and the timeline child retaining the full selection.
+- `job_config` defines the string ID `__clp_hits_ready` and the shared MongoDB
+  `search_document_filter`. Both the cutoff worker and results API use the same definition
+  of a hit, including the BSON type of its event index. [Marker and event filter](components/clp-rust-libs/clp-rust-utils/src/job_config/mod.rs)
+
+### CLP worker task package · 7 files, +398/−99
+
+- The package registers five Spider functions. `query::start_search` submits the hit and
+  timeline children. `query::after_batch` prepares the cutoff child and returns the CLP query
+  ID. `query::check_cutoff` reads the index on the primary and chooses the next submission.
+  `query::publish_hits` upserts the marker under the running SQL job's row lock.
+  `query::count_timeline` executes the archive's count-only command.
+  [Package registration](components/clp-tdl-package/src/lib.rs) · [Control tasks](components/clp-tdl-package/src/task/query/top_n.rs)
+- `search.rs` factors out the timeline command used in flat combined search and exposes it
+  to the standalone count task. It resolves the archive using its dataset and storage config,
+  carries the original query and time filters, and passes the bucket width without the hit
+  limit. Tests exercise filesystem and S3 command construction, including authentication and
+  a large bucket width. The existing root timeline commit performs the final merge.
+  [Archive commands and tests](components/clp-tdl-package/src/task/query/search.rs)
+- The Spider update changes how a TDL task accesses its context. A small `TaskIdentity`
+  copies job, task and instance IDs for search and compression helpers. Compression uses
+  those IDs for staging paths and logging. Compression commit, JSON extraction and timeline
+  commit use the new context accessors. Their unit fixtures can supply the identity directly.
+  [Task identity](components/clp-tdl-package/src/task/mod.rs) · [Compression caller](components/clp-tdl-package/src/task/compression/mod.rs)
+
+### Rust API server · 4 files, +86/−22
+
+- The results route accepts optional `early_hits`, default false. The results client loads
+  the stored output configuration and uses early polling only for a finite results-cache
+  job with an aggregation. An opt-in read uses the primary with local read concern and
+  applies the shared event filter. Whole-document, message-only, sorted and unsorted reads
+  retain their existing response formats. [Route](components/api-server/src/routes/mod.rs) · [Results client](components/api-server/src/client/query/results.rs)
+- `wait_for_published_hits` reuses the configured polling backoff. SQL success releases
+  readers of older or flat jobs. A hit marker releases readers even after a later failure
+  or cancellation. When neither exists the SQL outcome determines whether to keep waiting
+  or return an error. The timeline still has its own success and commit checks.
+  [Job polling](components/api-server/src/client/query/job.rs)
+
+### WebUI and API schemas · 14 files, +143/−16
+
+- The OpenAPI documents and generated TypeScript schema add `early_hits`. The API-client
+  hook adds `earlyHits` and defaults it to false. Native table search opts in. The SSE hook
+  suppresses the final completion callback after abort so a disconnected stream cannot signal
+  success. [API schema](docs/src/_static/generated/api-server-openapi.json) · [Results hook](components/webui/packages/api-client/src/useQueryResults.ts) · [Stream completion](components/webui/packages/api-client/src/useQueryResultStream.ts)
+- The table and timeline hooks report their own EOFs. The store records `hitsComplete` and
+  `timelineComplete` for the active job and reaches `DONE` when both complete. It checks
+  the job ID on callbacks. The table can be exported while the timeline runs, cancellation
+  remains available, and the UI distinguishes “Computing timeline…”, “Timeline failed”
+  and “Cancelled”. Cancellation is recorded after the request succeeds for the current job.
+  Store tests cover either completion order, stale job IDs and terminal outcomes.
+  [Search state](components/webui/packages/client/src/pages/SearchPage/SearchState/index.tsx) ·
+  [State tests](components/webui/packages/client/src/pages/SearchPage/SearchState/index.test.ts)
+
+### Spider dependencies and deployment · 6 files, +19/−16
+
+The workspace pins `spider-client`, `spider-core` and `spider-tdl` to `56de3d7c`, up from
+`278d06f8`, and updates the lockfile. The Compose and Helm scheduler/storage image defaults
+and the CLP worker's base image move to the corresponding `sha-56de3d7` tag. The Helm chart
+advances from `0.4.1-dev.29` to `0.4.1-dev.30`. The benchmark ran local binaries from that
+revision. [Workspace dependencies](Cargo.toml) · [Compose defaults](tools/deployment/package/compose.clp-spider.yaml) ·
+[Helm values](tools/deployment/package-helm/values.yaml) · [Worker image](tools/docker-images/clp-spider-worker/Dockerfile)
+
+### Benchmark harness and records · 30 files, +3,519/−0
+
+- `fixtures.py` builds the controlled corpus and registers the HDFS sample. `run.py`
+  compares the three policies with real `clp-s` and MongoDB. `verify_fixtures.py` checks
+  the engine output against input-derived references. `verify_timestamp_bounds.py`
+  constructs the two-dataset counterexample using real archives.
+  [Fixture builder](tools/scripts/top-n-benchmark/fixtures.py) · [Engine driver](tools/scripts/top-n-benchmark/run.py) ·
+  [Bound check](tools/scripts/top-n-benchmark/verify_timestamp_bounds.py)
+- `service.sh` and `stack-config.json` configure the integrated stack.
+  `http_benchmark.py` times query submission through both response EOFs and terminal SQL
+  status. It inspects persisted Spider graphs after timing to recover actual hit batch widths.
+  `record-scans.sh` logs each archive command and can hold it, fail it, or return a failure
+  after a successful real write to force a retry. [HTTP driver](tools/scripts/top-n-benchmark/http_benchmark.py) ·
+  [Worker wrapper](tools/scripts/top-n-benchmark/record-scans.sh)
+- `check_publication.py` exercises early reads, failure and cancellation on either side
+  of publication. `check_storage_restart.py` records persisted root/child states across a
+  service restart and submits a fresh control query. Twenty evidence files contain the
+  manifests, reference fingerprints, environment, raw timings, fault outcomes and seeded
+  API/browser checks. [Publication driver](tools/scripts/top-n-benchmark/check_publication.py) ·
+  [Restart driver](tools/scripts/top-n-benchmark/check_storage_restart.py) · [Saved records](tools/scripts/top-n-benchmark/results)
+
+### Commits through the measured revision
+
+Counts here are per commit and include documentation where present. A file touched by two
+commits appears in both rows.
+
+| Commit | Files | +/− lines | Change |
+| --- | ---: | ---: | --- |
+| `261f2956` | 39 | 1,026/204 | First tree planner, fixed batching, independent hit publication, API and UI. |
+| `60deaa13` | 17 | 1,916/0 | Original integrated and engine benchmarks and publication checks. |
+| `1f5b25c9` | 1 | 1/1 | Helm chart version for the Spider update. |
+| `55207d06` | 4 | 822/0 | Cross-dataset timestamp and blocked-parent recovery fixtures. |
+| `054556ab` | 2 | 402/0 | Initial design and fixed-policy prototype report. |
+| `5ea03d00` | 3 | 239/26 | Adaptive width, partial suffix pruning and serialized continuation compatibility. |
+| `7cfe074c` | 5 | 251/46 | Adaptive engine comparison and clustered-match workload. |
+| `056a137e` | 8 | 596/20 | Integrated three-policy benchmark, observed widths and adaptive recovery records. |
+
+### Checks on the measured implementation
+
+The engine records cover 108 runs through real archive commands. The HTTP records cover
+189 submissions through the release-mode binaries, including the two hit-only workloads.
+The adaptive fault suite recorded five publication cases, three hit faults and a separate
+blocked-root restart. Earlier seeded WebUI and API observations have their own provenance
+under “Checks from the original prototype” below. [Binary hashes](tools/scripts/top-n-benchmark/results/adaptive-http-environment.json) ·
+[Publication outcomes](tools/scripts/top-n-benchmark/results/adaptive-publication.jsonl) · [Hit faults](tools/scripts/top-n-benchmark/results/adaptive-hit-faults.jsonl)
+
+## 2. Implementation findings
+
+**A metadata timestamp can exclude the wrong winner.** An archive whose indexed timestamps
+are all negative can also contain a record emitted at zero. Ranking by the raw archive end
+would omit that record in the two-dataset regression. The planner clamps the bound to zero.
+An archive exactly on the cutoff also remains eligible because the API breaks timestamp ties
+by event ID. [Timestamp regression](tools/scripts/top-n-benchmark/results/timestamp-bounds.json)
+
+**The first hit commit runs below the root.** SQL stores only the root Spider ID. Looking up
+a combined query by the hit child's Spider ID cannot identify its collection. The batch helper
+supplies the CLP query ID as a graph output for publication, even with a single batch and no
+cutoff child. [Hit commit](components/clp-tdl-package/src/task/query/top_n.rs)
+
+**An empty result needs a publication record.** An empty collection is consistent with a
+completed zero-match search and with a worker that has yet to write. The hit marker
+distinguishes the two. Checking it before rejecting an unsuccessful job also lets a second
+reader recover the published table after timeline failure. [Empty, failed and cancelled reads](tools/scripts/top-n-benchmark/results/api-readiness.json)
+
+**Storage restart remains open.** Persisting the CLP query's root ID was sufficient to
+reattach after restarting only the coordinator. The pinned Spider storage service failed to
+recover a parent waiting on its children. The restart experiment below records the parent
+and child states and the outcome of a fresh control query. [Restart record](tools/scripts/top-n-benchmark/results/adaptive-storage-restart.json)
+
+## 3. Benchmark results
+
+### Setup
 
 The **flat** control dispatched a hit command for every selected archive and exposed results
 after root success. **Fixed** doubled the width after an inconclusive check. **Adaptive** used
@@ -39,8 +198,6 @@ In the original fixed-policy HTTP series the HDFS error table took 4.929 s fixed
 flat. Both scanned 32 archives. That result motivated measuring whether a wider second batch
 could avoid a scheduling round. All three policies below were measured again in the same
 session. [Original HTTP series](tools/scripts/top-n-benchmark/results/http-combined.jsonl)
-
-## 2. Setup
 
 The HTTP run used one client, one Linux Xeon E5-2630 v3 host with 32 logical CPUs, four Spider
 execution managers, MariaDB 10.11.16 and MongoDB 8.0.21 with a 1 GiB WiredTiger cache. Coordinator
@@ -89,8 +246,6 @@ the exhaustive reference and both HDFS histograms were also checked against the 
 summaries for the selected archives. All policies matched in all 108 engine trials and 189
 HTTP requests, including warm-ups. [Reference generation](tools/scripts/top-n-benchmark/verify_fixtures.py) ·
 [Reference digests](tools/scripts/top-n-benchmark/results/oracle-adaptive.json)
-
-## 3. Benchmark results
 
 ### End-to-end latency
 
