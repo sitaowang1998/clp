@@ -128,57 +128,36 @@ The two children can finish in either order. If a count worker is still running 
 `publish_hits` writes the marker, the API can already serve the table. If counting finishes
 first, Spider waits for the hit child before running the root's timeline commit.
 
-### Task execution for a top-1 query
+### Task execution for a top-N query
 
-The timestamp-tie benchmark makes the individual tasks visible. Query 115 requested the newest
-matching event and a one-minute histogram across 24 archives. The first two hit tasks filled
-the table. Two unopened archives could still tie its timestamp. The flowchart follows the
-successful execution of that query. Rectangles name worker tasks, hexagons mark Spider's
-completion barriers, and rounded nodes are commit tasks. The 24 identical count tasks share
-one box. Archive numbers denote positions in the frozen selection.
+For a request for the newest N matches and a timeline, the hit search processes one batch at a time.
+After each batch it decides whether an unopened archive could still contribute a row.
+Each pass through the loop submits a new Spider batch. The timeline runs once across the
+full selection.
 
 ```mermaid
 flowchart TD
-    start["start_search<br/>Submit hit and timeline children"]
-    subgraph first["First hit batch · regular tasks"]
-        h1["clp_s_search · archive 1<br/>Write local top 1"]
-        h2["clp_s_search · archive 2<br/>Write local top 1"]
-        helper["after_batch<br/>Prepare cutoff child and return query ID"]
-        firstDone{{"All three tasks succeeded"}}
-        h1 --> firstDone
-        h2 --> firstDone
-        helper --> firstDone
-    end
-    start --> h1
-    start --> h2
-    start --> helper
+    start["start_search"]
+    batch["clp_s_search<br/>One task per archive in this batch"]
+    cutoff{"check_cutoff<br/>Can an unopened archive still contribute?"}
+    publish("publish_hits")
+    count["count_timeline<br/>One task per selected archive"]
+    merge("commit_timeline")
 
-    firstDone -->|Register cutoff child| check["check_cutoff<br/>Read Nth timestamp from MongoDB<br/>Keep 2 tied bounds, discard 20 older bounds"]
-    subgraph second["Second hit batch · child of cutoff job"]
-        h3["clp_s_search · archive 3<br/>Write local top 1"]
-        h4["clp_s_search · archive 4<br/>Write local top 1"]
-        secondDone{{"Both tasks succeeded"}}
-        h3 --> secondDone
-        h4 --> secondDone
-    end
-    check -->|Submit batch| h3
-    check --> h4
-    secondDone -->|Cutoff subtree succeeded| publish("publish_hits · first hit child's commit<br/>Lock running SQL job and upsert hit marker")
-
-    start --> counts["count_timeline × 24<br/>Write each archive's minute buckets"]
-    counts -->|All 24 tasks succeeded| rootDone{{"Both root children succeeded"}}
-    publish --> rootDone
-    publish -.->|Hit marker visible| hits["Client can read the winning row"]
-    rootDone --> merge("commit_timeline · root commit<br/>Merge buckets and write timeline marker")
-    merge -.->|SQL job succeeds| buckets["Client can read all 21 buckets"]
+    start --> batch
+    batch -->|Batch succeeded, archives remain| cutoff
+    cutoff -->|Yes · size the next batch| batch
+    cutoff -->|No| publish
+    batch -->|Selection exhausted| publish
+    start --> count
+    publish -->|Hit child succeeded| merge
+    count -->|All count tasks succeeded| merge
 ```
 
-The second batch consumes both remaining eligible archives, so it contains only the two
-search tasks. Their success completes the second batch and its parent cutoff job. Spider
-can now run the first hit child's commit. The 20 archives discarded for hits still ran
-their count tasks. The integrated run recorded four hit scans, 24 count scans and 24 matches
-across 21 buckets. [HTTP trials](tools/scripts/top-n-benchmark/results/adaptive-http-combined.jsonl) ·
-[Engine cutoff decisions](tools/scripts/top-n-benchmark/results/engine-adaptive-combined.jsonl)
+With fewer than N hits, any unopened archive can contribute. Once the table is full, an
+archive stays eligible if its upper timestamp bound reaches or exceeds the Nth hit's timestamp.
+The client can read the final table at hit publication. For a hit-only request, batch completion
+and the cutoff follow the same rules, and the client reads the table on root success.
 
 ### Ordering at a batch boundary
 
