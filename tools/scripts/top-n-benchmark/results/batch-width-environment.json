@@ -1,0 +1,413 @@
+{
+  "clp_runtime_commit": "3140a5f0b9d7f2959530361562d5fb38a9fb932a",
+  "spider_commit": "e8bbfbe519ed523a89fa4dece824e5cb1f330aa2",
+  "sha256": {
+    "clp-s": "2eae58ca4465f886a6ea45a113e2ea439026bb259500211d38c5c47cf1640aba",
+    "query-coordinator": "be51ecc1871f2a37287ef2af12783f5c02d2f8b82280fb83faf3f61dac15ca6f",
+    "api_server": "a654b740fde4027415bacf3f6445c960a6a31389994aa8e276556db7a5323326",
+    "libclp_tdl_package.so": "56a86d2c7271240004b5a1df8526dfbb3dc9d872362d9397fbd5431c27880a2c",
+    "spider-storage": "f98cdb98745b7f6fc5938fede4649b0aa296fedb48a0c50708499d4689fbbc16",
+    "spider-scheduler": "cba45d51f78c53721f7ffd93e605904d7e61e222800fa2b2c7840492c4b71111",
+    "spider-task-executor": "3e047290f6c14c7af8be06f73b7cbf71c103288b91b8138ed08882058f9bb1f7",
+    "spider-execution-manager": "177dbadab5040201588badb555c8c89213b4d22ac3b933b09e5fea37576b8a6d"
+  },
+  "fixture_manifest_sha256": "2c2ad4498b34b0fab3ed91f244c2aab7ed4cac0be2696a2f5d7cbae1e7181175",
+  "kernel": "5.15.0-191-generic",
+  "machine": "x86_64",
+  "cpu": "Intel(R) Xeon(R) CPU E5-2630 v3 @ 2.40GHz",
+  "logical_cpus_available": 32,
+  "python_version": "3.13.5",
+  "mongodb_version": "8.0.32",
+  "mariadb_version": "10.11.16-MariaDB-ubu2204",
+  "wiredtiger_cache_gib": 1,
+  "workers": 4,
+  "pilot_width": 2,
+  "maximum_hit_batches": {
+    "combined": 8,
+    "hit_only": 9
+  },
+  "policies": [
+    "flat",
+    "fixed",
+    "constant",
+    "adaptive"
+  ],
+  "fixed_definition": "Nth timestamp cutoff and doubling batch width.",
+  "constant_definition": "Same Nth timestamp cutoff with nominal width 2. The final permitted batch drains the remaining selection.",
+  "adaptive_definition": "Estimate widths from capped distinct hit yield and truncate strictly ineligible archives once full.",
+  "engine_repetitions": {
+    "warmup": 1,
+    "measured": 1
+  },
+  "engine_timing_limit": "Engine runs used real clp-s and overlapped compilation. Use them for correctness and scheduling comparisons only.",
+  "http_repetitions": {
+    "combined": {
+      "warmups_per_policy_case": 1,
+      "measured_per_policy_case": 4
+    },
+    "hit_only": {
+      "warmups_per_policy_case": 1,
+      "measured_per_policy_case": 8
+    }
+  },
+  "http_order": "Each policy occupies every position once in the four-round combined rotation. The hit-only driver repeats all four positions in reversed order for rounds 5–8.",
+  "polling_ms": {
+    "coordinator_job": 20,
+    "coordinator_result": 20,
+    "api_initial": 10,
+    "api_maximum": 20
+  },
+  "reference": "Controlled hits and buckets from generated input; HDFS buckets from ingestion summaries and hits from exhaustive archive scans. The HTTP driver also checks every live job’s persisted graph widths against the engine run.",
+  "engine_driver_commits": {
+    "combined": "2625c29f",
+    "hit_only": "8f06d167",
+    "difference": "The combined engine process started before an equivalent style-only rewrite of the constant-width assignment in run.py."
+  },
+  "spider_provenance": "Storage, execution manager and task executor are byte-identical to the recorded e8bbfbe5 binaries; scheduler built using cargo build --locked --release --bin spider-scheduler from git archive of e8bbfbe5. All four executables were copied to a private directory before measurement.",
+  "untimed_preflight": {
+    "excluded_jobs_in_preflight_db": [
+      1,
+      2
+    ],
+    "reason": "Initial smoke used shared Spider paths that had been replaced by a concurrent build. A second setup smoke detected a Spider root ID collision after switching only the Spider database. Allocated fresh, synchronized CLP, Spider and results-cache databases. Both trials are excluded."
+  },
+  "untimed_pinned_smoke": {
+    "case": "sparse",
+    "plan": "constant",
+    "job": 1,
+    "hit_batch_widths": [
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      10
+    ],
+    "hit_count": 1,
+    "bucket_count": 1,
+    "match_count": 1
+  },
+  "combined": {
+    "job_ids_including_warmups": [
+      2,
+      141
+    ],
+    "policy_order": [
+      "flat",
+      "fixed",
+      "constant",
+      "adaptive"
+    ],
+    "storage": "MariaDB and MongoDB use disk-backed Docker volumes. Archive data on host disk. MongoDB startup logged an open-file soft limit of 1024.",
+    "cases": [
+      "dense",
+      "empty",
+      "hdfs_all",
+      "hdfs_error",
+      "late_dense",
+      "sparse",
+      "tie"
+    ],
+    "total_including_warmups": 140,
+    "warmups": 28,
+    "rounds": [
+      {
+        "round": 0,
+        "warmup": true,
+        "policies_in_order": [
+          "flat",
+          "fixed",
+          "constant",
+          "adaptive"
+        ]
+      },
+      {
+        "round": 1,
+        "warmup": false,
+        "policies_in_order": [
+          "flat",
+          "fixed",
+          "constant",
+          "adaptive"
+        ]
+      },
+      {
+        "round": 2,
+        "warmup": false,
+        "policies_in_order": [
+          "fixed",
+          "constant",
+          "adaptive",
+          "flat"
+        ]
+      },
+      {
+        "round": 3,
+        "warmup": false,
+        "policies_in_order": [
+          "constant",
+          "adaptive",
+          "flat",
+          "fixed"
+        ]
+      },
+      {
+        "round": 4,
+        "warmup": false,
+        "policies_in_order": [
+          "adaptive",
+          "flat",
+          "fixed",
+          "constant"
+        ]
+      }
+    ],
+    "database_names": {
+      "clp": "topn_clp_timed",
+      "spider": "topn_spider_timed",
+      "mongo": "topn_e2e_timed"
+    }
+  },
+  "excluded_combined": [
+    {
+      "completed_row": {
+        "case": "dense",
+        "combined": true,
+        "job": 142,
+        "hit_seconds": 0.5014897231012583,
+        "timeline_seconds": 0.5475678937509656,
+        "total_seconds": 0.5484739234670997,
+        "status_at_hits": 1,
+        "host_load_1m": 25.8583984375,
+        "status": 2,
+        "hit_scans": 4,
+        "timeline_scans": 24,
+        "unique_scans": 28,
+        "hit_count": 50,
+        "bucket_count": 24,
+        "match_count": 24576,
+        "hit_digest": "c69b78ba1514a15c98e382ac945c323e450c29c6678ba3033fdca3badb52146e",
+        "timeline_digest": "b8e13bc504856305808696f1f0891edcd10c727dcf4a40df0facb12d826874f9",
+        "hit_archive_ranks_in_launch_order": [
+          2,
+          1,
+          4,
+          3
+        ],
+        "hit_batch_widths": [
+          2,
+          2
+        ],
+        "plan": "adaptive",
+        "run": 5,
+        "position": 1,
+        "warmup": false
+      },
+      "failed_job": 143,
+      "reason": "Aborted first reverse block after MongoDB exited during the second query (late_dense, adaptive). The retained container logged a soft file limit of 1024 and Too many open files at 20:25:36 UTC. Docker exit 139, OOMKilled false. SQL marked the query Failed and a subsequent standard cancel request returned 409. Excluded the entire partial block."
+    },
+    {
+      "jobs_with_successful_warmups": [
+        144,
+        157
+      ],
+      "failed_warmup_job": 158,
+      "plan": "fixed",
+      "case": "dense",
+      "reason": "On fresh disk-backed MongoDB at verified soft and hard file limit 64000, Spider descendant 676 exceeded its 10000 ms timeout. MongoDB recorded insert/update latencies of 15–20 seconds with 7–14 ms CPU; MariaDB also logged 1–2.5 s commits. Underlying latency cause unestablished. No reverse timed requests were retained."
+    },
+    {
+      "standalone_repeat_smoke_job": 1001,
+      "plan": "fixed",
+      "case": "dense",
+      "reason": "After creating new CLP/Spider schemas, a fresh Mongo namespace and restarting all four services, the untimed smoke failed at descendant 2’s 10000 ms timeout. Stopped disk-backed combined comparisons."
+    }
+  ],
+  "hit_only": {
+    "policy_order": [
+      "flat",
+      "fixed",
+      "constant",
+      "adaptive"
+    ],
+    "storage": "WiredTiger 1 GiB cache, MongoDB /data/db (3 GiB) and /data/configdb (64 MiB) on tmpfs, including the journal. MariaDB on a disk-backed Docker volume and archives on host disk. MongoDB open-file soft and hard limits 64000. This storage profile is a separate experiment from combined timings.",
+    "clp_spider_schemas": "topn_clp_reverse / topn_spider_reverse; CLP query IDs initialized at 1001 before any requests to distinguish the schemas.",
+    "cases": [
+      "dense",
+      "sparse"
+    ],
+    "total_including_warmups": 72,
+    "warmups": 8,
+    "rounds": [
+      {
+        "round": 0,
+        "warmup": true,
+        "policies_in_order": [
+          "flat",
+          "fixed",
+          "constant",
+          "adaptive"
+        ]
+      },
+      {
+        "round": 1,
+        "warmup": false,
+        "policies_in_order": [
+          "flat",
+          "fixed",
+          "constant",
+          "adaptive"
+        ]
+      },
+      {
+        "round": 2,
+        "warmup": false,
+        "policies_in_order": [
+          "fixed",
+          "constant",
+          "adaptive",
+          "flat"
+        ]
+      },
+      {
+        "round": 3,
+        "warmup": false,
+        "policies_in_order": [
+          "constant",
+          "adaptive",
+          "flat",
+          "fixed"
+        ]
+      },
+      {
+        "round": 4,
+        "warmup": false,
+        "policies_in_order": [
+          "adaptive",
+          "flat",
+          "fixed",
+          "constant"
+        ]
+      },
+      {
+        "round": 5,
+        "warmup": false,
+        "policies_in_order": [
+          "adaptive",
+          "constant",
+          "fixed",
+          "flat"
+        ]
+      },
+      {
+        "round": 6,
+        "warmup": false,
+        "policies_in_order": [
+          "constant",
+          "fixed",
+          "flat",
+          "adaptive"
+        ]
+      },
+      {
+        "round": 7,
+        "warmup": false,
+        "policies_in_order": [
+          "fixed",
+          "flat",
+          "adaptive",
+          "constant"
+        ]
+      },
+      {
+        "round": 8,
+        "warmup": false,
+        "policies_in_order": [
+          "flat",
+          "adaptive",
+          "constant",
+          "fixed"
+        ]
+      }
+    ],
+    "job_ids_including_warmups": [
+      1006,
+      1077
+    ],
+    "database_names": {
+      "clp": "topn_clp_reverse",
+      "spider": "topn_spider_reverse",
+      "mongo": "topn_e2e_reverse"
+    },
+    "untimed_http_smokes": [
+      {
+        "job": 1002,
+        "case": "dense",
+        "plan": "fixed",
+        "status": 2,
+        "hit_count": 50,
+        "hit_batch_widths": [
+          2,
+          4
+        ]
+      },
+      {
+        "job": 1003,
+        "case": "sparse",
+        "plan": "fixed",
+        "status": 2,
+        "hit_count": 1,
+        "hit_batch_widths": [
+          2,
+          4,
+          8,
+          10
+        ]
+      },
+      {
+        "job": 1004,
+        "case": "dense",
+        "plan": "constant",
+        "status": 2,
+        "hit_count": 50,
+        "hit_batch_widths": [
+          2,
+          2
+        ]
+      },
+      {
+        "job": 1005,
+        "case": "sparse",
+        "plan": "constant",
+        "status": 2,
+        "hit_count": 1,
+        "hit_batch_widths": [
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          8
+        ]
+      }
+    ]
+  },
+  "validation": {
+    "temporary_rust_lint": "task lint:check-rust passed",
+    "temporary_rust_tests": "task tests:rust-all passed 329, 0 skipped",
+    "temporary_focused_tests": "8 cutoff/task graph tests passed",
+    "retained_http_vs_engine": "Each retained HTTP request matches direct engine result/timeline digests, match counts, scan counts and persisted search batch widths. No manual status updates."
+  },
+  "artifacts_sha256": {
+    "batch-width-engine-combined.jsonl": "fa8f4f07eb67068872bae28b3cb6d32eddbf3592202f833907e176ce918b569f",
+    "batch-width-engine-hit-only.jsonl": "2ee02aced2e1c354eeef8fb46eaeaa0786f630a7ac0c89185b235e5a47fe904f",
+    "batch-width-http-combined.jsonl": "cc6389b69fdd8d877c7212856677182404fec3917886c27b88a4fe34403a3809",
+    "batch-width-http-hit-only.jsonl": "24395620c128cca4e62da8bf98f34a48d5629d3a43971704e0e7c596c16ad2bf"
+  },
+  "runtime_restored_by": "709af9de"
+}
