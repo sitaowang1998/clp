@@ -97,17 +97,24 @@ a hit at −5,000 ms. The clamp costs an extra scan where necessary to preserve 
 
 The combined root has two children. The hit child owns publication of the table. The count child
 owns a task for each selected archive, including archives the hit child will never search.
-The coordinator monitors the root throughout. The following is the tree for a query that
-requires two hit batches. Indentation denotes Spider parentage.
+The coordinator monitors the root throughout. Each box is a Spider job. Arrows connect
+parents to children in a query that requires two hit batches. Each commit runs after the
+regular tasks and all descendants of its job succeed.
 
-```text
-combined root                         regular: start_search       commit: commit_timeline
-├── first hit batch                   regular: archive hits, after_batch
-│   │                                 commit: publish_hits
-│   └── cutoff                        regular: check_cutoff
-│       └── second hit batch          regular: archive hits, [after_batch]
-│           └── [cutoff]              if unopened archives remain
-└── timeline                          regular: one count_timeline per selected archive
+```mermaid
+flowchart TD
+    root["Combined query<br/>start_search<br/>Commit: commit_timeline"]
+    hits["First hit batch<br/>Archive hit tasks and after_batch<br/>Commit: publish_hits"]
+    timeline["Timeline<br/>One count_timeline task per selected archive"]
+    cutoff["Cutoff<br/>check_cutoff"]
+    nextBatch["Second hit batch<br/>Archive hit tasks and, if needed, after_batch"]
+    lastCheck["Cutoff<br/>check_cutoff"]
+
+    root --> hits
+    root --> timeline
+    hits --> cutoff
+    cutoff --> nextBatch
+    nextBatch -.->|If unopened archives remain| lastCheck
 ```
 
 **Start.** `query::start_search` builds the hit and timeline child submissions from one frozen
