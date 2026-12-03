@@ -70,6 +70,9 @@ pub struct TopNSearch {
     /// Older plans omit this field and retain their original doubling schedule.
     #[serde(default)]
     pub previous_hit_count: Option<u32>,
+
+    #[serde(default)]
+    pub constant_width: bool,
 }
 
 impl TopNSearch {
@@ -109,7 +112,7 @@ impl TopNSearch {
         if batch_len < self.archives.len() || publish_hits {
             let mut remaining = self.clone();
             remaining.archives.drain(..batch_len);
-            if remaining.previous_hit_count.is_none() {
+            if remaining.previous_hit_count.is_none() && !remaining.constant_width {
                 remaining.batch_size = remaining
                     .batch_size
                     .saturating_add(remaining.batch_size.get());
@@ -391,6 +394,7 @@ mod tests {
             batch_size: NonZeroUsize::MIN,
             batches_left: 2,
             previous_hit_count: None,
+            constant_width: false,
         })
     }
 

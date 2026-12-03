@@ -73,12 +73,13 @@ pub async fn plan(
             })
             .collect();
         archives.sort_by_key(|archive| Reverse(archive.upper_bound));
-        let previous_hit_count = match std::env::var("CLP_TOP_N_BATCH_POLICY").as_deref() {
-            Ok("fixed") => None,
-            Ok("adaptive") | Err(std::env::VarError::NotPresent) => Some(0),
+        let (previous_hit_count, constant_width) = match std::env::var("CLP_TOP_N_BATCH_POLICY").as_deref() {
+            Ok("constant") => (None, true),
+            Ok("fixed") => (None, false),
+            Ok("adaptive") | Err(std::env::VarError::NotPresent) => (Some(0), false),
             _ => {
                 return Err(Error::InvalidConfiguration(
-                    "CLP_TOP_N_BATCH_POLICY must be adaptive or fixed".to_owned(),
+                    "CLP_TOP_N_BATCH_POLICY must be adaptive, fixed or constant".to_owned(),
                 ));
             }
         };
@@ -90,6 +91,7 @@ pub async fn plan(
             aggregation: output.aggregation,
             batch_size,
             previous_hit_count,
+            constant_width,
             // Spider permits depth 8. A combined query runs its first hit batch at depth 1.
             batches_left: if output.aggregation.is_some() { 8 } else { 9 },
         };
