@@ -95,27 +95,74 @@ a hit at −5,000 ms. The clamp costs an extra scan where necessary to preserve 
 
 ## Job tree and task protocol
 
-The combined root has two children. The hit child owns publication of the table. The count child
-owns a task for each selected archive, including archives the hit child will never search.
-The coordinator monitors the root throughout. Each box is a Spider job. Arrows connect
-parents to children in a query that requires two hit batches. Each commit runs after the
-regular tasks and all descendants of its job succeed.
+The coordinator submits one root job and monitors it through completion. When its
+`start_search` task succeeds, Spider registers two child jobs. In the diagram, the frames
+show which job owns each task. Rounded nodes are commit tasks. Solid arrows show execution
+dependencies on the successful path, and dashed arrows show when a client can read an output.
 
 ```mermaid
 flowchart TD
-    root["Combined query<br/>start_search<br/>Commit: commit_timeline"]
-    hits["First hit batch<br/>Archive hit tasks and after_batch<br/>Commit: publish_hits"]
-    timeline["Timeline<br/>One count_timeline task per selected archive"]
-    cutoff["Cutoff<br/>check_cutoff"]
-    nextBatch["Second hit batch<br/>Archive hit tasks and, if needed, after_batch"]
-    lastCheck["Cutoff<br/>check_cutoff"]
-
-    root --> hits
-    root --> timeline
-    hits --> cutoff
-    cutoff --> nextBatch
-    nextBatch -.->|If unopened archives remain| lastCheck
+    subgraph root["Combined query · Spider root"]
+        start["start_search"]
+        subgraph hits["Hit child"]
+            batches[["Search hit batches and check the cutoff"]]
+            publish("publish_hits")
+            batches -->|All hit work succeeds| publish
+        end
+        subgraph timeline["Timeline child"]
+            count["count_timeline × selected archives"]
+        end
+        join{{"Wait for both children"}}
+        merge("commit_timeline")
+        start --> batches
+        start --> count
+        publish --> join
+        count -->|All count tasks succeed| join
+        join --> merge
+    end
+    publish -.->|Hit marker acknowledged| table["API serves final hits"]
+    merge -.->|Timeline marker and SQL success| histogram["API serves final timeline"]
 ```
+
+The two children can finish in either order. If a count worker is still running when
+`publish_hits` writes the marker, the API can already serve the table. If counting finishes
+first, Spider waits for the hit child before running the root's timeline commit.
+
+Inside the hit child, consider a batch that still has unopened archives. Spider runs the
+archive searches and the `after_batch` helper in parallel. The helper can prepare a cutoff
+child immediately. The cutoff can read MongoDB only after **every regular task in that batch
+has succeeded**.
+
+```mermaid
+sequenceDiagram
+    participant S as Spider
+    participant A as clp_s_search × batch width
+    participant H as after_batch
+    participant C as check_cutoff
+    participant M as MongoDB
+    par One search per dispatched archive
+        S->>A: Run archive tasks
+        A->>M: Write matching hit candidates
+        A-->>S: Report each task's success after its writes
+    and Batch helper
+        S->>H: Run helper
+        H-->>S: Report success with a prepared cutoff child
+    end
+    S->>C: Register cutoff job and run its task
+    C->>M: Read persisted top N
+    M-->>C: Hit count and Nth timestamp when full
+    alt Eligible archives remain
+        C-->>S: Succeed with next batch as a child
+        Note over S,C: Spider runs that batch at the next depth
+    else All remaining archives are too old
+        C-->>S: Succeed with no child
+        Note over S,C: Hit descendants finish and the hit commit can run
+    end
+```
+
+The sequence shows the adaptive cutoff. If a batch already consumed the entire remaining
+selection, it needs no cutoff job. The first combined hit batch still uses `after_batch`
+to return the CLP query ID to `publish_hits`. A hit-only root finishes without that commit.
 
 **Start.** `query::start_search` builds the hit and timeline child submissions from one frozen
 selection. A hit-only root runs the first batch directly and finishes on root success. The
