@@ -159,7 +159,39 @@ archive stays eligible if its upper timestamp bound reaches or exceeds the Nth h
 The client can read the final table at hit publication. For a hit-only request, batch completion
 and the cutoff follow the same rules, and the client reads the table on root success.
 
-### Ordering at a batch boundary
+### Proposed batch dependency for the cutoff
+
+Give each hit batch one regular `check_cutoff` task with **every archive search in that
+batch as a predecessor**. It becomes ready only after every predecessor reports success,
+including any required retries. At that point it reads the persisted hits once, applies the
+timestamp cutoff and, if eligible archives remain, submits the next batch directly as a
+child. Timeline tasks are siblings and have no dependency edge into this decision.
+
+This replaces `after_batch` and the separate cutoff child used in the measured prototype.
+There is little useful cutoff work to run ahead of the searches. The planner already sorted
+the archive bounds, and both the Nth timestamp and the batch yield depend on the completed
+writes. Keep the decision in a regular task because Spider allows regular tasks to submit
+children. On the first combined batch, the dependent task also returns the CLP query ID to
+`publish_hits`. If that batch exhausts the selection, it can return the ID without reading
+MongoDB. A later batch that exhausts its selection needs only the archive tasks.
+
+**Spider support.** At the pinned revision, Spider makes a task ready when its last parent
+succeeds. Its graph builder derives those parents from positional output-to-input edges.
+CLP's archive tasks currently return no Spider outputs, and the cutoff takes the frozen
+search state as a graph input. The proposed interface would let the builder declare
+predecessors independently of inputs, so `check_cutoff(search)` can keep that signature at
+any batch width. Spider's input enumeration must still supply `search` to a task that has
+control predecessors. A CLP-only alternative is to emit a completion token per archive and
+combine tokens with fixed-arity join tasks before the cutoff. That adds tasks solely to
+express ordering. [Spider graph inputs and dependencies](https://github.com/y-scope/spider/blob/56de3d7c/components/spider-core/src/task/task_graph.rs) ·
+[Spider task readiness](https://github.com/y-scope/spider/blob/56de3d7c/components/spider-storage/src/cache/task.rs)
+
+The direct dependency would save one Spider job level per continuation. It has not been
+benchmarked. A decisive test would hold one archive open after its first write and let the
+others finish. The cutoff must stay pending through a failed attempt, become ready only
+after the retry succeeds, and never publish hits if the archive exhausts its retries.
+
+### Ordering at a batch boundary in the measured prototype
 
 Inside the hit child, consider a batch that still has unopened archives. Spider runs the
 archive searches and the `after_batch` helper in parallel. The helper can prepare a cutoff
