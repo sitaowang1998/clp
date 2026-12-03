@@ -1,233 +1,250 @@
-# Top-N search prototype report
+# Early termination for top-N search — prototype report
 
-On the 32-archive HDFS error search, adaptive batching delivered the complete top-50 table
-in **1.789 s**, compared with **1.942 s** for fixed doubling and **1.790 s** for exhaustive
-search. Adaptive used three hit batches instead of four and beat fixed in all six paired
-repetitions. Full-query completion was 1.838 s adaptive, 1.984 s fixed, and 1.793 s flat.
-The policy helps when it eliminates a scheduling round. It can cost time when its estimate
-dispatches extra archives.
+**Revision.** Local branch `early-termination/prototype`, CLP base `90b89523`, adaptive
+implementation `5ea03d00`, benchmark drivers and records through `056a137e`. Spider
+`56de3d7c`. Timings below come from the saved three-policy comparison. [Design](query-early-termination.md)
 
-## What changed
+On the 32-archive HDFS error query, adaptive batching delivered the complete top-50 table in
+**1.789 s** median, against **1.942 s** for fixed doubling and **1.790 s** for flat search.
+Both tree plans searched all 32 archives. Adaptive removed one batch boundary. The full adaptive
+query took **1.838 s**, including the exhaustive timeline, against **1.793 s** flat.
 
-The first prototype doubled the number of archives after each inconclusive batch. Its top-50
-HDFS error search visited the same 32 archives as a flat search and took 4.929 s to deliver
-the table, compared with 2.355 s for flat search. That observation motivated a new question.
-When the first few archives return too few hits, can their yield tell CLP how much work to
-submit next? [Original HTTP trials](tools/scripts/top-n-benchmark/results/http-combined.jsonl)
+The hit and timeline outputs matched the reference in all **189 HTTP requests**, including
+warm-ups and hit-only requests. For both tree policies, all **42 of 42** measured combined
+requests delivered the complete table while SQL still reported the query running. The adverse
+case was a cluster of matches in the fifth archive. Adaptive opened ten archives against six
+for fixed and delivered the table later in all six pairs.
 
-The new comparison runs three plans. **Flat** searches every archive and publishes when the
-root succeeds. **Fixed** keeps the original doubling and independent hit publication.
-**Adaptive** uses the last completed batch’s hit yield while the table is underfilled. Once
-the table fills, it removes the suffix of archives that cannot enter the top N. Fixed and
-adaptive have identical task-depth limits, timeline requirements, and API behavior. Their
-comparison measures the combined effect of the width estimate, the additional suffix pruning,
-and the query used to read progress from MongoDB. The adaptive implementation is local commit
-`5ea03d00` on `early-termination/prototype`. [Design](query-early-termination.md)
+**Open failure.** Restarting the coordinator alone recovered the running query. Restarting Spider
+storage with a parent blocked on its children caused storage to shut down during reattachment.
+CLP marked that query failed. Its 50 already published hits remained readable.
 
-## What we measured
+## 1. Implementation exercised
 
-The controlled corpus has 24 archives of 8,192 records each. We requested 50 rows for both a
-frequent error and a single match in the oldest archive, 10 rows for a query with no matches,
-and one row for a timestamp tied across archive boundaries. A fifth query targets only
-worker 19. All 8,192 records in the fifth-newest archive match, and both pilot archives
-return zero hits. This tests what a wide
-second batch costs when recent archives give a poor estimate.
+| Revision | Change used in this evaluation |
+| --- | --- |
+| `261f2956` | Coordinator selects the tree, the TDL package builds hit and timeline children, the API accepts an early hit read and the WebUI renders the two outcomes independently. Includes the fixed-doubling policy. |
+| `60deaa13`, `55207d06` | Original fixed-policy benchmark, publication and retry checks, two-dataset timestamp fixture and blocked-root restart. |
+| `5ea03d00` | Adds the bounded MongoDB hit summary, sizes underfilled batches from the latest yield and trims ineligible archives once N hits exist. |
+| `7cfe074c`, `056a137e` | Add the adaptive archive-engine comparison and the three-policy HTTP comparison, persist batch widths, and repeat fault and recovery checks on the adaptive implementation. |
 
-The HDFS sample contains 32 archives selected across the end-time range of 658 existing
-archives. It spans 28,678,263 events, 10,019,402,439 uncompressed bytes and 238,890,153
-compressed bytes. One query matches all events and the other matches 445 error messages.
-The error query uses `message:"* ERROR *"`. Both HDFS queries request the newest 50 rows
-and one-minute timeline buckets. The engine driver and the HTTP stack use the same immutable
-archives and packaged `clp-s` binary. Its SHA-256 is
-`2eae58ca4465f886a6ea45a113e2ea439026bb259500211d38c5c47cf1640aba`.
-[Fixture manifest](tools/scripts/top-n-benchmark/results/fixtures.json)
+The **flat** control dispatched a hit command for every selected archive and exposed results
+after root success. **Fixed** doubled the width after an inconclusive check. **Adaptive** used
+the last batch's yield when underfilled, quadrupled the width after zero yield, and pruned the
+strictly older suffix once full. Both tree plans started with two archives and published hits
+independently of the timeline. Their comparison includes the change in MongoDB progress reads
+and suffix pruning as well as the width estimate.
 
-The integrated client starts its timer before submitting the query. It reads both event
-streams concurrently. **Table** is the time until the hit stream ends, including the case of a
-final empty table. **Complete** includes the timeline stream and confirmation of SQL success.
-Each plan gets four worker slots on one shared host. Both tree policies start with two archives.
-The scan logger records actual archive commands. Inspecting Spider’s stored graphs after each
-timed request gives the number of hit tasks in each batch. Browser rendering is outside the
-timed path. All three policies ran against the same release coordinator (SHA-256 prefix
-`50ed89b802b633d0`) and task package (`48942fb68ff19cc8`) with Spider at `56de3d7c`. The
-archive-engine and HTTP measurements ran separately on the shared 32-logical-CPU Xeon E5-2630
-v3 host. An initial warm-up exposed a worker using an earlier task package. We discarded that
-attempt and verified the recorded widths after restarting the workers. A later run stopped on
-HTTP 500 when its MongoDB process exited with code 139. The cause was undetermined. The
-reported series restarted from warm-up with a 1 GiB WiredTiger cache for all three policies. [HTTP driver](tools/scripts/top-n-benchmark/http_benchmark.py) ·
-[Stack settings](tools/scripts/top-n-benchmark/stack-config.json) ·
-[Binary hashes and run environment](tools/scripts/top-n-benchmark/results/adaptive-http-environment.json)
+In the original fixed-policy HTTP series the HDFS error table took 4.929 s fixed and 2.355 s
+flat. Both scanned 32 archives. That result motivated measuring whether a wider second batch
+could avoid a scheduling round. All three policies below were measured again in the same
+session. [Original HTTP series](tools/scripts/top-n-benchmark/results/http-combined.jsonl)
 
-## End-to-end results
+## 2. Setup
 
-Each cell gives median **table / complete** time in seconds, measured through the query API.
-We discarded one warm-up for each case and policy. Across the six measured repetitions we
-used each ordering of the three policies once. All 147 combined requests, including warm-ups,
-matched the exhaustive reference for the ordered hits and every timeline bucket. In all 42
-measured adaptive requests and all 42 fixed requests, SQL still showed the query running after
-the client had read the last hit. Flat search waited for overall success. [Combined HTTP trials](tools/scripts/top-n-benchmark/results/adaptive-http-combined.jsonl)
+The HTTP run used one client, one Linux Xeon E5-2630 v3 host with 32 logical CPUs, four Spider
+execution managers, MariaDB 10.11.16 and MongoDB 8.0.21 with a 1 GiB WiredTiger cache. Coordinator
+polling was 20 ms and the API poll backoff was 10–20 ms. All three policies used the same release
+coordinator, API, task package and packaged `clp-s`. The environment record contains the SHA-256
+of each binary and the fixture manifest. [Environment and binary hashes](tools/scripts/top-n-benchmark/results/adaptive-http-environment.json) ·
+[Stack configuration](tools/scripts/top-n-benchmark/stack-config.json)
 
-| Combined query | Flat (s) | Fixed (s) | Adaptive (s) |
+The controlled corpus contained 24 archives of 8,192 records each. The HDFS fixture selected 32
+archives across the end-time range of an existing set of 658. Those 32 contained 28,678,263
+events occupying 10,019,402,439 uncompressed bytes and 238,890,153 compressed bytes. Both
+drivers searched the same archives. Every combined query requested 60,000 ms buckets.
+[Fixture manifest](tools/scripts/top-n-benchmark/results/fixtures.json) · [Workload definitions](tools/scripts/top-n-benchmark/run.py)
+
+| Case | KQL | N | Matching events | Occupied buckets |
+| --- | --- | ---: | ---: | ---: |
+| HDFS errors | `message:"* ERROR *"` | 50 | 445 | 144 |
+| HDFS match-all | `*` | 50 | 28,678,263 | 2,900 |
+| Frequent error | `severity:"error"` | 50 | 24,576 | 24 |
+| Fifth archive | `message:"event from worker 19, request *"` | 50 | 8,192 | 1 |
+| One old match | `rare:true` | 50 | 1 | 1 |
+| Timestamp tie | `boundary:true` | 1 | 24 | 21 |
+| No matches | `severity:"absent"` | 10 | 0 | 0 |
+
+### Timing and correctness
+
+The HTTP driver started the clock immediately before `POST /query`. It read the hit stream with
+`raw_docs=true&sorted=true&early_hits=true` and the timeline stream concurrently. **Table** is
+elapsed time to hit EOF, including for a zero-row response. The driver sampled SQL status
+immediately afterward. **Complete** is elapsed time until all requested streams reached EOF
+and the driver confirmed SQL success. Browser rendering is outside both measurements. A worker
+wrapper counted actual hit and count commands. After timing, the driver read persisted Spider
+graphs to count hit tasks per batch. [HTTP driver](tools/scripts/top-n-benchmark/http_benchmark.py)
+
+Each HTTP case had one warm-up and six measured repetitions per policy. Each of the six policy
+orderings occurred once. The seven combined cases produced 147 requests and the two hit-only
+cases produced 42. The separate engine driver ran real archive commands and MongoDB queries
+using a four-slot dispatcher. With hit work pending, at most two slots could be occupied by
+count tasks. It ran one warm-up and three measured repetitions per policy and case, rotating
+the timing positions. This produced 108 engine trials. The engine times exclude the coordinator,
+Spider and the HTTP client.
+
+Both drivers compared ordered event identities and timestamps and the sequence of bucket
+timestamps and counts. The controlled fixtures had input-derived references. HDFS hits used
+the exhaustive reference and both HDFS histograms were also checked against the ingestion
+summaries for the selected archives. All policies matched in all 108 engine trials and 189
+HTTP requests, including warm-ups. [Reference generation](tools/scripts/top-n-benchmark/verify_fixtures.py) ·
+[Reference digests](tools/scripts/top-n-benchmark/results/oracle-adaptive.json)
+
+## 3. Benchmark results
+
+### End-to-end latency
+
+Each cell is median **table / complete** time in seconds across six measured requests. Rows
+marked hit-only omit the timeline. [Combined HTTP trials](tools/scripts/top-n-benchmark/results/adaptive-http-combined.jsonl) ·
+[Hit-only HTTP trials](tools/scripts/top-n-benchmark/results/adaptive-http-hit-only.jsonl)
+
+| Query | Flat (s) | Fixed (s) | Adaptive (s) |
 | --- | ---: | ---: | ---: |
-| HDFS, errors | 1.790 / 1.793 | 1.942 / 1.984 | 1.789 / 1.838 |
-| HDFS, match all | 14.194 / 14.224 | 2.455 / 2.936 | 2.272 / 2.785 |
-| Controlled, frequent error | 0.524 / 0.529 | 0.450 / 0.505 | 0.410 / 0.459 |
-| Controlled, matches in fifth archive | 0.390 / 0.393 | 0.364 / 0.395 | 0.387 / 0.429 |
-| Controlled, one old match | 0.453 / 0.456 | 0.521 / 0.545 | 0.472 / 0.521 |
-| Controlled, timestamp tie | 0.548 / 0.551 | 0.432 / 0.488 | 0.398 / 0.452 |
-| Controlled, no matches | 0.367 / 0.376 | 0.508 / 0.575 | 0.456 / 0.540 |
+| HDFS errors | 1.790 / 1.793 | 1.942 / 1.984 | 1.789 / 1.838 |
+| HDFS match-all | 14.194 / 14.224 | 2.455 / 2.936 | 2.272 / 2.785 |
+| Frequent error | 0.524 / 0.529 | 0.450 / 0.505 | 0.410 / 0.459 |
+| Fifth archive | 0.390 / 0.393 | 0.364 / 0.395 | 0.387 / 0.429 |
+| One old match | 0.453 / 0.456 | 0.521 / 0.545 | 0.472 / 0.521 |
+| Timestamp tie | 0.548 / 0.551 | 0.432 / 0.488 | 0.398 / 0.452 |
+| No matches | 0.367 / 0.376 | 0.508 / 0.575 | 0.456 / 0.540 |
+| Frequent error, hit-only | 0.359 / 0.361 | 0.267 / 0.268 | 0.269 / 0.270 |
+| One old match, hit-only | 0.239 / 0.240 | 0.405 / 0.406 | 0.358 / 0.360 |
 
-On HDFS errors, adaptive reduced median table latency by **7.9%** relative to fixed. Across
-paired repetitions it saved 0.075–0.420 s, with a median paired saving of 0.144 s. Its table
-latency was essentially level with flat search, while the exhaustive timeline kept the full
-adaptive query about 45 ms behind flat. The original 4.929 s fixed median came from a
-different benchmark session. The comparison here uses the fresh control runs.
+On HDFS errors, adaptive reduced median table latency by 7.9% relative to fixed. Fixed took
+1.876–2.257 s and adaptive took 1.748–1.852 s. Comparing the two policies within each repetition,
+the savings ranged from 0.075 to 0.420 s, with a median paired saving of 0.144 s. Adaptive was
+within 1 ms of the flat table median at the reported precision. Its full-query median was 45 ms
+longer than flat.
 
-On HDFS match-all, both tree policies finished the hit search after two archives and counted
-all 32 for the timeline. Here the scan reduction explains why both tree policies delivered their tables much
-earlier than flat search. Both chose the same batch width, so the timing difference between
-them has another cause. The adaptive hit stream finished a median of 0.534 s before the timeline
-stream on match-all and 0.056 s before it on errors. In the fifth-archive workload, fixed was
-faster in all six paired runs.
+On HDFS match-all, each tree searched two archives for hits and all 32 for counts. The adaptive
+table was ready 0.534 s before timeline EOF (median of within-request differences). On HDFS
+errors that interval was 0.056 s. Both tree policies chose identical hit batches on match-all,
+so their timing difference does not establish a benefit from the width estimate in that case.
+Across the seven combined workloads, SQL was still running at hit EOF in 42/42 adaptive and
+42/42 fixed measured requests. The flat control had already succeeded in all 42.
 
-### Hit-only search
+### Batch decisions
 
-Omitting the timeline isolates the effect on jobs that finish as soon as their table is ready.
-For the single old match, median table latency fell from **0.405 s fixed to 0.358 s adaptive**.
-Flat search still finished sooner at 0.239 s because it could dispatch all 24 archives at
-once. On dense data the two tree policies were effectively tied at 0.267 s fixed and 0.269 s
-adaptive, versus 0.359 s flat. Adaptive opened four archives and fixed opened six, but they
-both needed two batches. All 42 hit-only trials matched the reference. [Hit-only HTTP trials](tools/scripts/top-n-benchmark/results/adaptive-http-hit-only.jsonl)
+Each sequence gives the number of hit tasks in successive Spider batches. There was one count
+command per selected archive in every combined query. Hit-only queries had zero count commands.
 
-## Why the batch widths changed
+| Combined query | Selected archives | Fixed hit batches | Adaptive hit batches |
+| --- | ---: | --- | --- |
+| HDFS errors | 32 | 2 → 4 → 8 → 18 | 2 → 18 → 12 |
+| HDFS match-all | 32 | 2 | 2 |
+| Frequent error | 24 | 2 → 4 | 2 → 2 |
+| Fifth archive | 24 | 2 → 4 | 2 → 8 |
+| One old match | 24 | 2 → 4 → 8 → 10 | 2 → 8 → 14 |
+| Timestamp tie | 24 | 2 → 4 | 2 → 2 |
+| No matches | 24 | 2 → 4 → 8 → 10 | 2 → 8 → 14 |
 
-Each number in the table is the width of one completed hit batch. The timeline still scans
-all 32 HDFS archives or all 24 controlled archives for every combined query.
+**Underfilled table.** On HDFS errors the first two archives returned five hits. Adaptive
+requested 18 more to fill a deficit of 45. Those archives supplied seven more hits, so the
+final batch took the remaining 12. A one-archive-at-a-time replay first satisfied the cutoff
+at archive 28. By then the adaptive run had already dispatched archives 29–32. The measured
+saving came from removing a submission round. The one-old-match and zero-match queries also
+saved a round, but both still had to exhaust the selection. Flat dispatch had the lowest
+table latency on both.
 
-| Query | Fixed hit batches | Adaptive hit batches |
-| --- | --- | --- |
-| HDFS, match all | 2 | 2 |
-| HDFS, errors | 2 → 4 → 8 → 18 | 2 → 18 → 12 |
-| Controlled, frequent error | 2 → 4 | 2 → 2 |
-| Controlled, matches in fifth archive | 2 → 4 | 2 → 8 |
-| Controlled, one old match | 2 → 4 → 8 → 10 | 2 → 8 → 14 |
-| Controlled, timestamp tie | 2 → 4 | 2 → 2 |
-| Controlled, no matches | 2 → 4 → 8 → 10 | 2 → 8 → 14 |
+**Full table with overlapping bounds.** For frequent errors and the timestamp tie, the first
+batch filled the requested table. Only two further archives had competitive bounds. Adaptive
+searched just those two. Fixed searched four. In the tie case, four archives could supply the
+same newest timestamp and checking the second batch preserved the exhaustive winning event ID.
 
-For the HDFS errors, the first two archives yielded five hits. The estimate called for 18 more
-archives, but those produced just seven new hits. The next decision sent all 12 remaining archives.
-The policy removed one scheduling round without saving an archive scan. A replay of the same
-archives one at a time showed that the timestamp proof first held at archive 28. Archives 29–32
-had already been dispatched in the final adaptive batch. The estimate can save a pause at the
-cost of passing the earliest possible stopping point.
+**Matches clustered beyond the pilot.** On the fifth-archive query both pilot archives returned
+zero. Adaptive widened to eight, fixed to four. Both found the same 50 rows in two rounds.
+Adaptive scanned four additional archives and took longer to deliver the table in every pair.
+The pilot can miss a nearby cluster completely.
 
-A different mechanism explains the dense and tied cases. The first two archives filled the
-table and the timestamp proof left just two more eligible archives. Adaptive opened exactly
-those two while fixed doubling opened four. For the query that matches only the fifth archive,
-the empty first batch instead caused adaptive to open eight more. Fixed found the same answer
-in six total scans. This is the cost of widening on a small sample that misses a cluster.
+### Archive-engine latency
 
-## Archive-engine comparison
-
-The engine driver runs real `clp-s` processes and MongoDB queries, without Spider or the HTTP
-API. It allows up to two count tasks to occupy its four slots while hit work is pending. Each
-cell gives median **table / complete** seconds across three measured runs, after one warm-up per
-policy. Each policy occupied each timing position once. All three returned identical ordered
-hit IDs and bucket counts. [Combined engine trials](tools/scripts/top-n-benchmark/results/engine-adaptive-combined.jsonl) ·
+Each cell is median **table / complete** time in seconds over three measured runs. The dispatch
+model and timing boundary differ from the HTTP setup. The difference between the tables is
+therefore unsuitable as an estimate of Spider overhead. [Combined engine trials](tools/scripts/top-n-benchmark/results/engine-adaptive-combined.jsonl) ·
 [Hit-only engine trials](tools/scripts/top-n-benchmark/results/engine-adaptive-hit-only.jsonl)
 
-| Combined query | Flat (s) | Fixed (s) | Adaptive (s) |
+| Query | Flat (s) | Fixed (s) | Adaptive (s) |
 | --- | ---: | ---: | ---: |
-| HDFS, match all | 13.047 / 13.047 | 0.690 / 2.528 | 0.682 / 2.537 |
-| HDFS, errors | 1.482 / 1.482 | 1.136 / 1.433 | 0.923 / 1.383 |
-| Controlled, frequent error | 0.387 / 0.387 | 0.116 / 0.231 | 0.084 / 0.195 |
-| Controlled, matches in fifth archive | 0.251 / 0.251 | 0.089 / 0.184 | 0.121 / 0.218 |
-| Controlled, one old match | 0.239 / 0.239 | 0.197 / 0.292 | 0.166 / 0.274 |
-| Controlled, timestamp tie | 0.363 / 0.363 | 0.098 / 0.204 | 0.083 / 0.212 |
-| Controlled, no matches | 0.180 / 0.181 | 0.165 / 0.235 | 0.151 / 0.226 |
+| HDFS errors | 1.482 / 1.482 | 1.136 / 1.433 | 0.923 / 1.383 |
+| HDFS match-all | 13.047 / 13.047 | 0.690 / 2.528 | 0.682 / 2.537 |
+| Frequent error | 0.387 / 0.387 | 0.116 / 0.231 | 0.084 / 0.195 |
+| Fifth archive | 0.251 / 0.251 | 0.089 / 0.184 | 0.121 / 0.218 |
+| One old match | 0.239 / 0.239 | 0.197 / 0.292 | 0.166 / 0.274 |
+| Timestamp tie | 0.363 / 0.363 | 0.098 / 0.204 | 0.083 / 0.212 |
+| No matches | 0.180 / 0.181 | 0.165 / 0.235 | 0.151 / 0.226 |
+| Frequent error, hit-only | 0.243 / 0.243 | 0.089 / 0.090 | 0.091 / 0.091 |
+| One old match, hit-only | 0.136 / 0.136 | 0.169 / 0.169 | 0.160 / 0.160 |
 
-On HDFS errors, removing a batch reduced median table time from 1.136 to 0.923 s and median
-completion time from 1.433 to 1.383 s. In the fifth-archive case, the four extra scans raised
-both medians. Hit-only median completion on dense data was 0.243 s flat, 0.090 s fixed, and
-0.091 s adaptive. For the single old match the corresponding times were 0.136, 0.169, and
-0.160 s. The integrated run includes Spider’s dispatch decisions and scheduling cost on top of
-the archive work.
+The archive-engine and HTTP series agree on the direction of the two scheduling trade-offs.
+On HDFS errors, removing a batch reduced engine table latency from 1.136 s to 0.923 s. For
+matches clustered in the fifth archive, dispatching four additional searches increased it
+from 0.089 s to 0.121 s.
 
-## Correctness and recovery
+## 4. Fault tolerance and compatibility
 
-We compared ordered pairs of timestamp and event identity and the complete ordered sequence
-of bucket timestamps and counts. For the controlled data we derived the expected values from
-the input generator. For HDFS we also checked both histograms against the original ingestion
-summaries for the selected archives. The exhaustive engine supplied the HDFS hit reference.
-The equality case matters here. Four controlled archives can supply the same newest timestamp.
-The first two can fill a top-1 request, but only after opening the next batch did the worker
-have enough information to return the same winning ID as exhaustive search.
-[Archive manifest](tools/scripts/top-n-benchmark/results/fixtures.json) ·
-[Independent reference values](tools/scripts/top-n-benchmark/results/oracle-adaptive.json)
+The adaptive fault trials used the real coordinator, Spider, archive commands, databases and
+HTTP API. The worker wrapper held or failed a specified command so the test could control which
+side of publication the fault occurred on. For the first five cases below, the driver observed
+SQL `Running` after reading the complete hit stream. [Publication trials](tools/scripts/top-n-benchmark/results/adaptive-publication.jsonl) ·
+[Hit fault trials](tools/scripts/top-n-benchmark/results/adaptive-hit-faults.jsonl)
 
-In the original evaluation, a two-dataset fixture checked an archive with a missing timestamp.
-After searching the first dataset, the two candidate timestamps were 7,000 and −5,000 ms. The
-second archive reported an end of −20,000 ms but also contained a record that CLP emitted at
-zero. Using the raw archive end skipped that record and returned the wrong second row.
-The conservative bound of zero forced the extra search. Both the ordered IDs and all four
-timeline buckets matched the input-derived answer. This check used real compression, search
-and MongoDB with the engine driver. [Two-dataset fixture and results](tools/scripts/top-n-benchmark/results/timestamp-bounds.json)
+| Fault or condition | Observed result |
+| --- | --- |
+| Hold one count, then release | Client read 50 hits while the count was held. Query succeeded with 24 buckets and 24,576 matches. |
+| Hold one count on a zero-match query | Hit stream ended successfully with zero rows. Timeline later succeeded with zero buckets. |
+| Restart only the CLP coordinator after publication | Coordinator reattached to the same Spider root. Timeline succeeded with the expected 24 buckets. |
+| Exhaust count retries after publication | CLP failed and the timeline returned HTTP 500. A new early-hit request returned the original 50 rows. |
+| Cancel after publication | CLP cancelled the query and the timeline returned HTTP 500. A new early-hit request returned the original 50 rows. |
+| Fail a hit task after its archive write, then allow a retry | The archive ran twice. The job succeeded with the expected 50 ordered hits and 24 buckets. |
+| Exhaust hit retries before publication | CLP failed. The early-hit request returned HTTP 500. |
+| Cancel before publication | CLP cancelled the query. The early-hit request returned HTTP 500. |
 
-To exercise publication independently of scheduler timing, we held one count task open in the
-worker wrapper. The API delivered all 50 dense hits while SQL still showed the query running.
-It also delivered a successful empty table for a zero-match query. Restarting the CLP
-coordinator at that point reattached it to the same Spider root and the query finished with
-the expected histogram. Forcing the held count task to fail through its retries, or cancelling
-the root through the API, caused the timeline request to return HTTP 500. In both cases a fresh
-early-hit request still returned the original rows.
-[Adaptive publication and recovery trials](tools/scripts/top-n-benchmark/results/adaptive-publication.jsonl)
+### Spider storage restart
 
-A different fault injected a worker error immediately after one archive command successfully wrote its hits.
-Spider ran that archive twice. The final table and all 24 timeline buckets still matched the
-reference. When the hit task exhausted its retries or the user cancelled before publication,
-the early-hit endpoint returned HTTP 500. Together these tests exercise both sides of the point
-at which CLP promises a final table. [Adaptive hit retry and cancellation trials](tools/scripts/top-n-benchmark/results/adaptive-hit-faults.jsonl)
+With 50 hits published and a count worker paused, Spider recorded root 1241 of CLP query 275 as
+`BlockingOnChildren`. The test stopped the coordinator, Spider storage, scheduler and all four
+execution managers. It retained MariaDB, MongoDB and the API, released the worker gate, then
+restarted the services. On coordinator reattachment Spider storage reported a missing root in
+its cache and shut down. CLP failed the query. The API continued to serve the 50 hits.
 
-The original publication tests also opened the native WebUI in headless Chromium for three seeded jobs. Each showed
-the final row, “Computing timeline…” and an available cancellation control while SQL was still
-running. The page kept the row when the job subsequently showed Success, Timeline failed, or
-Cancelled. A test proxy supplied the submission ID and dataset metadata, and the real results
-API served the streams. These were UI state checks using seeded database transitions. The
-HTTP trials above exercised actual Spider submission and execution. The API also returned
-successful legacy flat results without a hit marker and preserved its default wait-for-success
-behavior. [Browser observations](tools/scripts/top-n-benchmark/results/browser-readiness.json) ·
+On a second startup a new control query succeeded. Root 1241 still showed `BlockingOnChildren`
+both immediately and 15 seconds later. By the latter observation all its children had succeeded.
+This repeated the original fixed-policy failure at the same Spider revision. A coordinator-only
+restart against live storage passed in the separate trial above. [Adaptive restart record](tools/scripts/top-n-benchmark/results/adaptive-storage-restart.json) ·
+[Fixed-policy restart record](tools/scripts/top-n-benchmark/results/storage-restart.json)
+
+### Checks from the original prototype
+
+**Timestamp bound across datasets.** An engine fixture used real compression, search and MongoDB.
+One archive supplied hits at 7,000 and −5,000 ms. A second archive reported an end of −20,000 ms
+and contained a record with no timestamp, emitted at zero. Using the raw archive end skipped
+that record. Clamping the upper bound at zero returned the expected rows at 7,000 and 0 ms
+and all four timeline buckets. [Timestamp fixture and results](tools/scripts/top-n-benchmark/results/timestamp-bounds.json)
+
+**Native WebUI and existing clients.** Headless Chromium exercised three seeded jobs. A proxy
+supplied the query ID and dataset metadata, the real API served the streams, and the test set
+the database states. Each job showed the final row, “Computing timeline…” and the cancellation
+control while running. The row remained visible when the final label became “Success”,
+“Timeline failed” or “Cancelled”. Separate seeded API checks covered reconnect, the default
+wait for success, an empty published table and a successful flat job without a hit marker.
+[Browser observations](tools/scripts/top-n-benchmark/results/browser-readiness.json) ·
 [API compatibility checks](tools/scripts/top-n-benchmark/results/api-readiness.json)
 
-### Restarting Spider storage with a blocked parent
+## 5. Measurement limits
 
-We repeated the blocked-root test with adaptive batching. With its 50 hits published and a
-count worker paused, Spider recorded root 1241 for CLP query 275 as
-`BlockingOnChildren`. We stopped the CLP coordinator and the Spider storage, scheduler, and
-worker processes, kept both databases and the API running, released the worker gate, and
-restarted the services. The coordinator tried to reattach to the original root. Spider storage
-reported that the job was missing from its cache and shut down. CLP marked the query failed,
-and the API still served the original 50 hits.
+Two HTTP attempts were discarded before the retained series (CLP job IDs 78–266). A warm-up
+exposed a worker using an older task package. The workers were restarted and the sparse workload's
+batch widths were verified. A later attempt stopped on HTTP 500 when MongoDB exited with code
+139. The underlying cause was undetermined. The full series, including warm-ups, was restarted
+with the same 1 GiB WiredTiger setting for every plan. [Run environment and discarded attempts](tools/scripts/top-n-benchmark/results/adaptive-http-environment.json)
 
-After a second startup, a new control query succeeded. The old root was still
-`BlockingOnChildren` at both the immediate and 15-second observations, by which time all its
-children had succeeded. This reproduces the recovery problem at Spider `56de3d7c`. The separate
-coordinator-only restart earlier in the experiment succeeded against a live Spider service.
-[Adaptive restart evidence](tools/scripts/top-n-benchmark/results/adaptive-storage-restart.json) ·
-[Original fixed-policy restart evidence](tools/scripts/top-n-benchmark/results/storage-restart.json)
+The host's one-minute load average ranged from 15.75 to 24.73 during the HTTP series. Six
+paired repetitions on one host with one active query show the cost of these batch decisions
+for these archive distributions. Concurrency, a different first width or a different zero-yield
+multiplier would require separate measurements. The storage restart failure remains the rollout
+blocker independently of latency.
 
-## What the comparison supports
-
-The adaptive policy brought table latency on HDFS errors back to the flat baseline while
-preserving early publication. The query still scanned every archive and took longer than flat
-to finish. For searches with early matches and overlapping bounds, trimming the ineligible
-suffix can save additional scans. For searches with clustered matches just beyond the first
-batch, widening can waste work. The pilot width of two and the fourfold fallback are the
-settings tested here. The shared host’s one-minute load average ranged from 15.75 to 24.73
-during the HTTP trials. The six paired runs describe a single active query with four workers.
-Concurrent queries and other archive distributions may favor a different width. Keep tree planning opt-in while the
-Spider storage recovery issue remains open.
-
-## Reproducing the experiment
+## Appendix. Reproducing the runs
 
 Use matching release builds of the CLP coordinator, API server and task package from this branch,
 Spider at `56de3d7c`, and a packaged `clp-s` with its runtime libraries. The launcher describes
@@ -249,7 +266,10 @@ python "$bench/fixtures.py" --work "$work" --clp-s "$TOPN_CLP_S" --config "$CLP_
 The controlled corpus can be regenerated locally. To include HDFS, pass its archive directory
 and metadata JSON to the first fixture invocation using `--hdfs-archives` and `--hdfs-metadata`.
 The script reuses an existing manifest. New compression runs assign new archive IDs, so generate
-the exhaustive reference from the same fixture used in the HTTP run.
+the exhaustive reference from the same fixture used in the HTTP run. For the seven-case run,
+include `hdfs_all hdfs_error` in the cases array below before starting either driver. Pass
+`--hdfs-ingest <ingestion-summary-directory>` to the verifier to check the two HDFS histograms
+independently.
 
 ```bash
 cases=(dense sparse tie empty late_dense)
@@ -261,8 +281,7 @@ python "$bench/verify_fixtures.py" --manifest "$work/manifest.json" \
 
 Start `bash "$bench/service.sh" spider` and `bash "$bench/service.sh" api` in separate terminals
 with the same environment. The HTTP driver starts a coordinator for each plan and records a
-warm-up and six timed repetitions per policy. Append `hdfs_all hdfs_error` to the cases array for a
-worktree with HDFS fixtures. To run the hit-only comparison, use `--hit-only --cases dense sparse`
+warm-up and six timed repetitions per policy. To run the hit-only comparison, use `--hit-only --cases dense sparse`
 on both drivers with fresh output filenames and the matching hit-only engine reference.
 
 ```bash
