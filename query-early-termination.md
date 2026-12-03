@@ -1,11 +1,7 @@
 # Top-N search on Spider
 
-**Status.** Prototype on `early-termination/prototype`, based on CLP `90b89523`. The first
-implementation (`261f2956`) uses Spider job trees to stop issuing archive searches and to
-publish hits independently of the timeline. The second (`5ea03d00`) chooses the next batch
-from the number of hits the preceding batch supplied. The current version (`91eb91cb`) uses
-Spider PR #612 at `e8bbfbe5` so the cutoff can depend directly on the archive searches.
-Tree planning is opt-in. [Spider PR #612](https://github.com/y-scope/spider/pull/612) ·
+**Status.** The prototype on `early-termination/prototype` uses CLP `91eb91cb` and
+Spider PR #612 at `e8bbfbe5`. Tree planning is opt-in. [Spider PR #612](https://github.com/y-scope/spider/pull/612) ·
 [Prototype report](query-early-termination-prototype-report.md)
 
 A query for the newest 50 errors and a minute-by-minute count has two answers. Finding the
@@ -26,13 +22,11 @@ publishes the histogram when both children finish.
   submit children. Spider registers the children when the job's regular tasks succeed, and
   runs the job's commit after successful children finish. [Spider child registration](https://github.com/y-scope/spider/blob/e8bbfbe5/components/spider-storage/src/state/tree_committer/planned_round.rs)
 
-## Background
-
-### Existing Spider search
+## Archive selection and flat dispatch
 
 A client submits one CLP query. The coordinator selects archives across the requested datasets
 using inclusive time-range overlap and the retention cutoff at job creation. An archive ending
-at zero is exempt from the retention predicate. The coordinator submits one Spider graph with
+at zero is exempt from the retention predicate. With flat dispatch, the coordinator submits one Spider graph with
 a regular task for every selected archive and records the Spider job ID in `query_jobs`.
 Ordering these tasks newest first still commits the system to searching all selected archives.
 [Archive selector](components/query-coordinator/src/job_handle/query/archive_selector.rs) ·
@@ -45,14 +39,6 @@ Both API reads wait for SQL success. This couples the latency of the hit table t
 count task, even if all rows that can enter the table are already in MongoDB.
 [Search commands](components/clp-tdl-package/src/task/query/search.rs) ·
 [Timeline commit](components/clp-tdl-package/src/task/query/commit.rs)
-
-### Precedent in the Celery scheduler
-
-The Python scheduler keeps a list of remaining archives and dispatches sub-jobs. After a
-successful sub-job it can stop a finite search by comparing stored result timestamps with the
-next archive end. It skips this check for reducer jobs. Spider gives CLP a place to make a
-similar decision inside a query's execution tree, including when a sibling job must continue
-aggregating. [Celery completion check](components/job-orchestration/job_orchestration/scheduler/query/query_scheduler.py)
 
 ## Goals
 
@@ -141,8 +127,7 @@ The whole cutoff task waits. Before the archives finish, the only information it
 prepare is the ordered list of unopened archives and the previous batch's hit count. The
 graph builder already puts both in the continuation. The first decision that uses new
 information is the MongoDB read. Giving that task all the archive predecessors lets Spider
-release it on the last success and removes a helper task and child-job submission at each
-decision boundary.
+release it as soon as it can safely read the completed batch’s candidates.
 
 ```mermaid
 flowchart TD
@@ -250,7 +235,7 @@ and requests a width as follows.
 
 Cap every width at the remaining eligible archive count. Carry C into the next decision.
 A width estimate can waste scans or add a scheduling round. It cannot establish the cutoff.
-In the original adaptive benchmark, the HDFS error search found five hits in the first two archives for N = 50. It
+In the HDFS error benchmark, the search found five hits in the first two archives for N = 50. It
 requested 18 more, found seven more hits, then dispatched the remaining 12. The report also
 records the opposite case, where widening after an empty pilot opened four unnecessary archives.
 [Measured batch decisions](query-early-termination-prototype-report.md#batch-decisions)
@@ -259,8 +244,7 @@ records the opposite case, where widening after an empty pilot opened four unnec
 
 Fixed doubling reads only the Nth timestamp by skipping N − 1 sorted hits. If it exceeds
 the maximum remaining U, the branch ends. Otherwise the next batch doubles in width without
-trimming a partial suffix. An absent `previous_hit_count` in an older serialized continuation
-selects this policy, so an in-flight fixed query retains its schedule after a worker upgrade.
+trimming a partial suffix. The fixed policy leaves `previous_hit_count` unset in the continuation.
 
 Spider allows depth 8 with the root at zero. The cutoff runs inside its batch, so each new
 batch consumes one level. A hit-only tree can use nine batches at depths 0 through 8. A
@@ -318,7 +302,7 @@ default representation returns the message. Sorting is a separate option. Withou
 the API uses its existing insertion-order read.
 
 On each opt-in poll, the API reads SQL status, then accepts **either** overall success
-or a hit marker on the primary. Success also covers older and flat jobs without markers.
+or a hit marker on the primary. A flat query releases the reader on SQL success.
 If neither condition holds, pending and running jobs wait with the configured polling
 backoff. Failure, a cancellation request, cancellation in progress, cancellation, or a
 killed job ends the wait with an error. Checking publication first keeps a published table
@@ -354,11 +338,8 @@ selected archive count in SQL `num_tasks`. Only the eventual Spider tree can giv
 number of dispatched tasks. [Planner](components/query-coordinator/src/job_handle/query/plan.rs)
 
 Deploy a matching Spider storage service, scheduler, execution managers and CLP task package
-before enabling the control-edge planner. The wire schema version for task graphs is unchanged
-and the new field is omitted for an empty dependency list. Older readers cannot enforce
-a dependency they do not recognize. New workers retain the historical `after_batch` and
-`check_cutoff` entry points for already-submitted graphs. Serialized continuations retain
-their remaining batch budget. [Spider PR #612](https://github.com/y-scope/spider/pull/612)
+before enabling tree planning. The storage service must enforce every `wait_for` edge in
+the submitted graph. [Spider PR #612](https://github.com/y-scope/spider/pull/612)
 
 ## Open questions
 
@@ -366,7 +347,7 @@ their remaining batch budget. [Spider PR #612](https://github.com/y-scope/spider
    trees. It must reconstruct the blocked parent and its active children before the coordinator
    can reattach. A storage restart during a live query and an upgrade using a pre-existing
    database are distinct rollout checks. [Current recovery implementation](https://github.com/y-scope/spider/blob/e8bbfbe5/components/spider-storage/src/state/runtime.rs) ·
-   [Restart experiments on the original build](query-early-termination-prototype-report.md#spider-storage-restart)
+   [Storage restart experiment](query-early-termination-prototype-report.md#storage-restart-with-an-active-child)
 2. **What limit should the planner enforce on the submitted graph?** The 1 MiB check measures
    the search state. Spider also enforces encoded child sizes, combined submission sizes and
    the database's statement payload. At the pinned revision a task can submit up to 16 MiB of
@@ -375,5 +356,5 @@ their remaining batch budget. [Spider PR #612](https://github.com/y-scope/spider
    [Spider submission limits](https://github.com/y-scope/spider/blob/e8bbfbe5/components/spider-core/src/job/submission.rs)
 3. **Which first width and zero-yield growth work under contention?** The benchmark exercised
    width two, fourfold growth and one query with four workers. A distribution with matches
-   concentrated just beyond the pilot gave fixed doubling the lower latency. Concurrent queries
+   concentrated just beyond the pilot caused adaptive batching to open ten archives and fixed doubling to open six. Concurrent queries
    and other archive distributions are unmeasured.
