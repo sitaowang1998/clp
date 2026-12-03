@@ -1,0 +1,101 @@
+{
+  "clp_revision": "91eb91cb1d617222c2c1db654222849c73a645bd",
+  "spider_revision": "e8bbfbe519ed523a89fa4dece824e5cb1f330aa2",
+  "kernel": "5.15.0-191-generic",
+  "arch": "x86_64",
+  "logical_cpus_available": 32,
+  "sha256": {
+    "clp-s": "2eae58ca4465f886a6ea45a113e2ea439026bb259500211d38c5c47cf1640aba",
+    "query-coordinator": "d20b137409007ce5b6d5923aa5589d95f36f9eeff62ab6d38a44fc98c1c5e6a4",
+    "api_server": "f2e9ade9883b44b458ce1d53c6e07fbfa5a9b166831ce24f3431dead81c77fa1",
+    "libclp_tdl_package.so": "de1cde28379be5e128e2cee5bc39de26e92c58ec2bea98506b781f3ef26e43ce",
+    "spider-storage": "f98cdb98745b7f6fc5938fede4649b0aa296fedb48a0c50708499d4689fbbc16",
+    "spider-scheduler": "15b1a8fa40542697a82a0385bf0f460c122c8f8100f94eac6d5aba87aed1a535",
+    "spider-execution-manager": "177dbadab5040201588badb555c8c89213b4d22ac3b933b09e5fea37576b8a6d",
+    "spider-task-executor": "3e047290f6c14c7af8be06f73b7cbf71c103288b91b8138ed08882058f9bb1f7"
+  },
+  "fixture_manifest_sha256": "2c2ad4498b34b0fab3ed91f244c2aab7ed4cac0be2696a2f5d7cbae1e7181175",
+  "workers": 4,
+  "initial_width": 2,
+  "maximum_batches": {
+    "combined": 8,
+    "hit_only": 9
+  },
+  "driver_measured_repetitions_per_policy_case": {
+    "engine": 1,
+    "http": 6
+  },
+  "warmups_per_policy_case": 1,
+  "wiredtiger_cache_gib": 1,
+  "polling_ms": {
+    "coordinator_job": 20,
+    "coordinator_result": 20,
+    "api_initial": 10,
+    "api_maximum": 20
+  },
+  "database_containers": {
+    "mariadb": "mariadb:10.11.16",
+    "mongodb": "mongo:8.0"
+  },
+  "oracle": "Controlled hits and counts and HDFS counts checked against input-derived references, HDFS hits against the flat engine scan. The direct engine run supplied correctness controls and overlapped the Rust build.",
+  "mongodb_version": "8.0.32",
+  "mariadb_version": "10.11.16-MariaDB-ubu2204",
+  "discarded_attempts": [
+    {
+      "phase": "first hit-only HTTP block",
+      "job_at_outage": 177,
+      "completed_jobs_before_outage": 26,
+      "reason": "Docker reported MongoDB container exit 139 with no OOM event. Its --rm setting removed the instance. CLP continued once a fresh MongoDB 8.0.32 was started with the same options; the entire hit-only benchmark was repeated. The combined HTTP block had already completed.",
+      "job_range_including_warmups": [
+        151,
+        192
+      ],
+      "completed_queries_in_discarded_block": 42,
+      "affected_query": {
+        "case": "dense",
+        "combined": false,
+        "job": 177,
+        "hit_seconds": 69.68271408695728,
+        "timeline_seconds": null,
+        "total_seconds": 69.6838313601911,
+        "status_at_hits": 2,
+        "host_load_1m": 8.63427734375,
+        "status": 2,
+        "hit_scans": 6,
+        "timeline_scans": 0,
+        "unique_scans": 6,
+        "hit_count": 50,
+        "bucket_count": 0,
+        "match_count": 0,
+        "hit_digest": "c69b78ba1514a15c98e382ac945c323e450c29c6678ba3033fdca3badb52146e",
+        "timeline_digest": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+        "hit_archive_ranks_in_launch_order": [
+          2,
+          1,
+          5,
+          3,
+          6,
+          4
+        ],
+        "hit_batch_widths": [
+          2,
+          4
+        ],
+        "plan": "fixed",
+        "run": 4,
+        "position": 2,
+        "warmup": false
+      }
+    }
+  ],
+  "reported_http_jobs_including_warmups": {
+    "combined": [
+      4,
+      150
+    ],
+    "hit_only": [
+      198,
+      239
+    ]
+  }
+}

@@ -153,7 +153,7 @@ class _EngineSearch:
         searched = 0
         width = self.batch_size
         previous_count = 0
-        batch_budget = 4 if self.combined else 5
+        batch_budget = 8 if self.combined else 9
         while searched < end:
             width = min(width, end - searched) if batch_budget > 1 else end - searched
             batch = self.archives[searched : searched + width]

@@ -88,6 +88,21 @@ def _control(
     return control, control_rows
 
 
+def _storage_errors(log: Path) -> list[dict]:
+    return [
+        json.loads(line)["fields"]
+        for line in log.read_text().splitlines()
+        if line.startswith("{") and json.loads(line)["level"] == "ERROR"
+    ]
+
+
+def _reattach_errors(log: Path) -> list[dict]:
+    deadline = time.monotonic() + 2
+    while "fatal error" not in log.read_text() and time.monotonic() < deadline:
+        time.sleep(0.1)
+    return _storage_errors(log)
+
+
 def _check(
     stack: Path,
     db: mysql.connector.MySQLConnection,
@@ -126,18 +141,27 @@ def _check(
             spider.close()
             stopped = _snapshot(db, spider_db, job, root)
             gate.unlink()
-            spider.enter_context(_service("spider", stack, scheduler_port))
+            try:
+                spider.enter_context(_service("spider", stack, scheduler_port))
+            except (TimeoutError, RuntimeError):
+                errors = _storage_errors(stack / "logs/storage.console")
+                if not any("can't be recovered" in entry.get("error", "") for entry in errors):
+                    raise
+                reread, _ = read_sse(hit_url)
+                return {
+                    "job": job,
+                    "root": root,
+                    "before_restart": before,
+                    "while_stopped": stopped,
+                    "storage_startup_errors": errors,
+                    "after_failed_startup": _snapshot(db, spider_db, job, root),
+                    "original_early_hits_identical_after_restart": reread == hits,
+                    "original_hit_count": len(hits),
+                    "post_restart_control_job": None,
+                }
             clp.enter_context(coordinator(coord, 2))
             after_reattach = _snapshot(db, spider_db, job, root)
-            log = stack / "logs/storage.console"
-            deadline = time.monotonic() + 2
-            while "fatal error" not in log.read_text() and time.monotonic() < deadline:
-                time.sleep(0.1)
-            storage_errors = [
-                json.loads(line)["fields"]
-                for line in log.read_text().splitlines()
-                if line.startswith("{") and json.loads(line)["level"] == "ERROR"
-            ]
+            storage_errors = _reattach_errors(stack / "logs/storage.console")
             needs_restart = any("fatal error" in entry["message"] for entry in storage_errors)
             if needs_restart:
                 clp.close()

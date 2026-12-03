@@ -22,6 +22,19 @@ if [[ -e $gate ]]; then
     done
 fi
 retry="$CLP_HOME/data/retry-hit-$archive"
+after_write="$CLP_HOME/data/hold-written-hit-$archive"
+if [[ $kind == hit && -e $after_write ]]; then
+    "$CLP_HOME/bin/clp-s.real" "$@"
+    printf '%s\n' "$collection" >> "$after_write.attempts"
+    while [[ -e $after_write ]]; do
+        if [[ -e $after_write.fail ]]; then exit 42; fi
+        if [[ -e $after_write.retry ]] && mv "$after_write.retry" "$after_write.consumed"; then
+            exit 42
+        fi
+        sleep 0.05
+    done
+    exit 0
+fi
 if [[ $kind == hit && -f $retry ]] && mv "$retry" "$retry.consumed"; then
     "$CLP_HOME/bin/clp-s.real" "$@"
     exit 42

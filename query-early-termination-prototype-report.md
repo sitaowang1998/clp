@@ -1,8 +1,199 @@
 # Early termination for top-N search — prototype report
 
-**Revision.** Local branch `early-termination/prototype`, CLP base `90b89523`, adaptive
-implementation `5ea03d00`, benchmark drivers and records through `056a137e`. Spider
-`56de3d7c`. Timings below come from the saved three-policy comparison. [Design](query-early-termination.md)
+**Revision.** CLP `91eb91cb` integrates Spider PR #612 at
+`e8bbfbe519ed523a89fa4dece824e5cb1f330aa2`. The original three-policy benchmark below
+used CLP `5ea03d00` with drivers and records through `056a137e`, and Spider `56de3d7c`.
+Both implementations are on `early-termination/prototype`, based on CLP `90b89523`.
+[Design](query-early-termination.md) · [Spider PR #612](https://github.com/y-scope/spider/pull/612)
+
+## Control-flow dependency prototype
+
+The first prototype needed two regular tasks and an extra child job to make one batch decision.
+`after_batch` prepared a cutoff child, Spider waited for the batch to succeed, and that child
+ran `check_cutoff`. With PR #612, each new hit batch can attach one `finish_hit_batch` task
+to every archive search through `TaskDescriptor::wait_for`. Its graph input is the serialized
+continuation. The archive tasks return no Spider outputs. The task becomes runnable only after
+the last search succeeds, including any retry. It then reads the persisted hit candidates
+when necessary and can submit the next batch directly.
+
+```mermaid
+flowchart TD
+    subgraph earlier["Original continuation · Spider 56de3d7c"]
+        oldHits["Archive searches"]
+        helper["after_batch<br/>Prepares cutoff child"]
+        done{{"Batch succeeds"}}
+        oldCheck["Child job: check_cutoff"]
+        oldNext["Next hit batch"]
+        oldHits --> done
+        helper --> done
+        done -->|Register child| oldCheck
+        oldCheck -->|More work| oldNext
+    end
+    subgraph direct["Direct continuation · Spider e8bbfbe5"]
+        searches["Hit tasks in current batch"]
+        finish["finish_hit_batch in same job"]
+        newNext["Next hit batch"]
+        searches -->|wait_for all archive tasks| finish
+        finish -->|More work| newNext
+    end
+```
+
+### Changelist for PR #612 integration
+
+- **Shared graph builder.** After inserting the archive tasks, the builder uses their task
+  indices for the finish task's `wait_for`. A combined query's first batch always includes
+  the dependent task so `publish_hits` receives the query ID. A later batch with no remaining
+  archives has only search tasks. [Hit graph](components/clp-rust-libs/clp-rust-utils/src/task_io/top_n.rs)
+- **Worker package.** The new regular task returns the query ID, including when the suffix is
+  empty. The original `after_batch` and `check_cutoff` entry points remain registered with
+  their original output contracts for existing graphs. The new and old cutoff entry points
+  share the MongoDB read, pruning and next-batch submission. [Task implementations](components/clp-tdl-package/src/task/query/top_n.rs)
+- **Coordinator.** A continuation adds one tree level. The initial depth budget changes from
+  four to eight hit batches for combined queries and from five to nine for hit-only queries.
+  A resumed continuation keeps its persisted budget. Ordinary tasks retain empty control
+  dependency lists. [Planner](components/query-coordinator/src/job_handle/query/plan.rs)
+- **Runtime.** CLP's Rust dependencies and the Compose and Helm image references select
+  the same Spider revision. The worker image builds on the matching Spider worker.
+  [Dependency pin](Cargo.toml) · [Worker image](tools/docker-images/clp-spider-worker/Dockerfile)
+- **Benchmark.** The engine driver uses the new batch depth budgets. The worker wrapper
+  can now hold an archive after a successful core write. A new check uses this boundary to
+  exercise release, retry and failure through the live API and inspect the persisted graph.
+  [Engine driver](tools/scripts/top-n-benchmark/run.py) · [Dependency check](tools/scripts/top-n-benchmark/check_cutoff_dependency.py)
+
+### Does the cutoff wait for the last archive?
+
+We ran a combined top-50 query against the 24-archive controlled fixture and held one of
+the two pilot archive tasks after `clp-s` returned successfully. At that point MongoDB
+already contained 50 candidates from each archive. This is the point at which an eager
+cutoff could make a plausible decision while one of its predecessors can still fail.
+
+The persisted batch graph named archive tasks 0 and 1 in the cutoff's `wait_for`. During
+each hold, CLP still reported the query running. MongoDB had neither the index the cutoff
+creates on its first read nor the hit-publication marker. Spider had registered only the
+pilot hit batch. We observed the following outcomes after letting the worker proceed.
+
+| Action after the core write | What Spider and the client observed |
+| --- | --- |
+| Release the archive | The next hit batch was a direct child of the pilot. The API delivered the reference 50 hits and all 24 timeline buckets (24,576 matches). |
+| Fail the first attempt, hold the retry after its write, then release it | The retry still showed exactly 100 stored candidates and the same pending work. After release the query produced the same hits and timeline. |
+| Fail both attempts | The query failed. Its 100 stored candidates remained unpublished, the cutoff index was absent, and Spider registered no successor. The early-hits endpoint returned HTTP 500. |
+
+The check reads the persisted task definitions and job parent IDs, the query's SQL status,
+and the MongoDB collection. The attempt count comes from the worker wrapper. [Fault-injection records](tools/scripts/top-n-benchmark/results/control-dependency-faults.jsonl)
+
+Holding a timeline archive instead exercised the other side of the publication boundary.
+The client received the final hit stream while SQL was running in all five cases, including
+an empty result. Releasing the count task or restarting only the coordinator allowed the
+timeline to finish. Failing the count task or cancelling the query caused the timeline
+request to return HTTP 500. In both cases the client could still reread the identical
+published hits. Three further hit-side checks covered retry success, retry exhaustion
+and cancellation before publication. [Publication records](tools/scripts/top-n-benchmark/results/control-dependency-publication.jsonl) ·
+[Hit-side fault records](tools/scripts/top-n-benchmark/results/control-dependency-hit-faults.jsonl)
+
+### Query performance on the control-dependency build
+
+We reran the flat, fixed and adaptive plans with the same archive IDs and packaged
+`clp-s` as the original experiment. One client submitted one query at a time to four
+Spider workers. Both tree plans started with two archives. Each policy and case had one
+warm-up and six measured HTTP submissions, with policy order rotated between rounds.
+The separate engine run used one warm-up and one measured trial and overlapped a Rust
+build. Its 54 trials provide a correctness and batch-selection check. The input-derived
+fixture digests and exhaustive HDFS hits agreed with the original references. [Combined engine trials](tools/scripts/top-n-benchmark/results/control-dependency-engine-combined.jsonl) ·
+[Hit-only engine trials](tools/scripts/top-n-benchmark/results/control-dependency-engine-hit-only.jsonl)
+
+Each cell gives median **table / complete** time in seconds across six measured requests.
+Table time ends when the client has received every hit. Complete time includes timeline EOF
+when requested and confirmation of SQL success. [Combined HTTP trials](tools/scripts/top-n-benchmark/results/control-dependency-http-combined.jsonl) ·
+[Hit-only HTTP trials](tools/scripts/top-n-benchmark/results/control-dependency-http-hit-only.jsonl) ·
+[Environment and binary hashes](tools/scripts/top-n-benchmark/results/control-dependency-environment.json)
+
+| Query | Flat (s) | Fixed (s) | Adaptive (s) |
+| --- | ---: | ---: | ---: |
+| HDFS errors | 1.710 / 1.711 | 1.952 / 2.000 | 1.777 / 1.829 |
+| HDFS match-all | 13.102 / 13.117 | 2.201 / 2.702 | 2.244 / 2.787 |
+| Frequent error | 0.524 / 0.526 | 0.432 / 0.482 | 0.418 / 0.475 |
+| Fifth archive | 0.423 / 0.424 | 0.352 / 0.405 | 0.350 / 0.383 |
+| One old match | 0.391 / 0.398 | 0.511 / 0.543 | 0.486 / 0.543 |
+| Timestamp tie | 0.517 / 0.519 | 0.426 / 0.470 | 0.405 / 0.437 |
+| No matches | 0.377 / 0.384 | 0.487 / 0.558 | 0.476 / 0.537 |
+| Frequent error, hit-only | 0.344 / 0.345 | 0.266 / 0.267 | 0.263 / 0.264 |
+| One old match, hit-only | 0.220 / 0.221 | 0.373 / 0.375 | 0.331 / 0.333 |
+
+All 189 requests in the timing table, including warm-ups, matched the reference. The 147
+combined requests checked both hits and histogram buckets. The 42 hit-only requests checked
+the ordered hits and recorded zero count scans.
+In all 84 measured tree queries the client had the complete table while SQL still reported
+the query running. All 42 measured flat queries had already succeeded at table EOF. The
+largest reduction in table latency came on HDFS match-all, where each tree searched only
+two archives for hits while the timeline covered all 32. In the adaptive runs, table EOF
+preceded timeline EOF by a median of 0.548 s on match-all and 0.052 s on HDFS errors.
+On the single-old-match and empty queries every archive needed a hit search, and flat
+dispatch delivered the table first.
+
+The larger depth budget changed the work for fixed doubling on HDFS errors. Previously,
+after batches of 2, 4 and 8, fixed had to open all 18 remaining archives in its final
+batch. Now it can open 16 and evaluate the cutoff again. The last two archives are too
+old, so the query searches 30 of 32. Adaptive still opens batches of 2, 18 and 12.
+Both plans count all 32 archives for the timeline. The within-run timings compare batching
+policies. Measuring the cost of the helper job itself would require running both graph
+shapes with the same depth budget, Spider revision and MongoDB patch version.
+
+The first hit-only timing series crossed a MongoDB outage after 26 completed requests.
+Docker reported exit code 139 with no OOM event. Job 177 succeeded after a replacement
+cache started on the same port, taking 69.68 s. We excluded that entire hit-only series
+and reran all 42 requests against the fresh cache for the table above.
+The combined-query measurements had already finished. The original container was
+auto-removed, so its diagnostic log was unavailable.
+
+### Storage restart with an active child
+
+We held a timeline archive until the hit commit had published the top 50. We then stopped
+the coordinator and Spider services, kept MariaDB, MongoDB and the API running, released the
+hold and started Spider against the same database. On `e8bbfbe5`, storage failed during
+startup. It found the persisted timeline child and rejected recovery of a child job before
+the coordinator could reattach. The earlier Spider revision failed later, during reattachment.
+After the failed startup, CLP query 243 still reported running. Spider root 717 was
+`BlockingOnChildren`, its hit branch had succeeded, and timeline child 719 remained
+`Running`. The API returned all 50 published hits unchanged. Storage never became ready
+to accept a new control query. This is the rollout blocker for enabling the tree planner by
+default. [Restart record](tools/scripts/top-n-benchmark/results/control-dependency-storage-restart.json) ·
+[Spider recovery implementation](https://github.com/y-scope/spider/blob/e8bbfbe5/components/spider-storage/src/state/runtime.rs)
+
+### Running matching services
+
+Use the same Spider commit for the scheduler, storage, execution managers, executors and CLP's
+Rust dependencies. The benchmark launcher accepts local release binaries through `SPIDER_BIN`
+and `CLP_BIN`. We used that binary deployment for the live runs. The Rust workspace passed
+all 329 tests and its lint task. We checked the Compose and Helm image resolution and ran
+the YAML and Helm linters. To deploy with containers, check out Spider at
+`e8bbfbe519ed523a89fa4dece824e5cb1f330aa2` with its submodules and build the three
+Spider images from that repository root.
+
+```bash
+for service in scheduler storage worker; do
+  docker build --target "$service" -f tools/docker/Dockerfile \
+    -t "localhost/spider/$service:pr612-e8bbfbe" .
+done
+```
+
+From the CLP prototype checkout, build the package and CLP worker. The latter layers the
+new task package on the matching local Spider worker image.
+
+```bash
+task docker-images:package docker-images:spider-worker
+for image in clp-package clp-spider-worker; do
+  docker tag "$(cat "build/$image-image.id")" "localhost/clp/$image:pr612-e8bbfbe"
+done
+```
+
+For a Compose deployment, select `localhost/clp/clp-package:pr612-e8bbfbe` as the CLP package
+image and use `SPIDER_PULL_POLICY=missing` with locally built images. For Helm, preload the
+four runtime images (CLP package, CLP worker, Spider storage and scheduler) on the cluster
+nodes, or publish them in an accessible registry and override the repositories in
+`image.clpPackage` and `spider.image`. [Compose configuration](tools/deployment/package/compose.clp-spider.yaml) ·
+[Helm values](tools/deployment/package-helm/values.yaml)
+
+## Original prototype measurements
 
 On the 32-archive HDFS error query, adaptive batching delivered the complete top-50 table in
 **1.789 s** median, against **1.942 s** for fixed doubling and **1.790 s** for flat search.
@@ -15,17 +206,17 @@ requests delivered the complete table while SQL still reported the query running
 case was a cluster of matches in the fifth archive. Adaptive opened ten archives against six
 for fixed and delivered the table later in all six pairs.
 
-**Open failure.** Restarting the coordinator alone recovered the running query. Restarting Spider
+**Original recovery result (Spider `56de3d7c`).** Restarting the coordinator alone recovered the running query. Restarting Spider
 storage with a parent blocked on its children caused storage to shut down during reattachment.
 CLP marked that query failed. Its 50 already published hits remained readable.
 
-## 1. Detailed changelist
+### 1. Detailed changelist
 
-The diff from `90b89523` to the measured revision `056a137e` covers **70 files,
+The original diff from `90b89523` to the measured revision `056a137e` covers **70 files,
 +4,760/−206**, excluding the two root Markdown documents. Of these, 30 files belong to the
 benchmark harness and its saved evidence. The file and line counts below use that same range.
 
-### Query coordinator · 5 files, +91/−53
+#### Query coordinator · 5 files, +91/−53
 
 - `query/plan.rs` adds the finite results-cache plan. It reuses the existing archive selector,
   copies each entry's dataset, UUID and execution policy, clamps the timestamp bound at zero,
@@ -39,7 +230,7 @@ benchmark harness and its saved evidence. The file and line counts below use tha
   positional inputs, policy and payload sharing for existing callers.
   [Job lifecycle](components/query-coordinator/src/job_handle/lifecycle.rs) · [Flat graph builder](components/query-coordinator/src/job_handle/query/task_graph.rs)
 
-### Shared Rust query types and graph construction · 4 files, +504/−0
+#### Shared Rust query types and graph construction · 4 files, +504/−0
 
 - `clp-rust-utils` adds the `spider-core` dependency and the `task_io::top_n` module.
   `SearchArchive` freezes each selected input. `TopNSearch` serializes the query and remaining
@@ -57,7 +248,7 @@ benchmark harness and its saved evidence. The file and line counts below use tha
   `search_document_filter`. Both the cutoff worker and results API use the same definition
   of a hit, including the BSON type of its event index. [Marker and event filter](components/clp-rust-libs/clp-rust-utils/src/job_config/mod.rs)
 
-### CLP worker task package · 7 files, +398/−99
+#### CLP worker task package · 7 files, +398/−99
 
 - The package registers five Spider functions. `query::start_search` submits the hit and
   timeline children. `query::after_batch` prepares the cutoff child and returns the CLP query
@@ -77,7 +268,7 @@ benchmark harness and its saved evidence. The file and line counts below use tha
   commit use the new context accessors. Their unit fixtures can supply the identity directly.
   [Task identity](components/clp-tdl-package/src/task/mod.rs) · [Compression caller](components/clp-tdl-package/src/task/compression/mod.rs)
 
-### Rust API server · 4 files, +86/−22
+#### Rust API server · 4 files, +86/−22
 
 - The results route accepts optional `early_hits`, default false. The results client loads
   the stored output configuration and uses early polling only for a finite results-cache
@@ -90,7 +281,7 @@ benchmark harness and its saved evidence. The file and line counts below use tha
   or return an error. The timeline still has its own success and commit checks.
   [Job polling](components/api-server/src/client/query/job.rs)
 
-### WebUI and API schemas · 14 files, +143/−16
+#### WebUI and API schemas · 14 files, +143/−16
 
 - The OpenAPI documents and generated TypeScript schema add `early_hits`. The API-client
   hook adds `earlyHits` and defaults it to false. Native table search opts in. The SSE hook
@@ -105,7 +296,7 @@ benchmark harness and its saved evidence. The file and line counts below use tha
   [Search state](components/webui/packages/client/src/pages/SearchPage/SearchState/index.tsx) ·
   [State tests](components/webui/packages/client/src/pages/SearchPage/SearchState/index.test.ts)
 
-### Spider dependencies and deployment · 6 files, +19/−16
+#### Spider dependencies and deployment · 6 files, +19/−16
 
 The workspace pins `spider-client`, `spider-core` and `spider-tdl` to `56de3d7c`, up from
 `278d06f8`, and updates the lockfile. The Compose and Helm scheduler/storage image defaults
@@ -114,7 +305,7 @@ advances from `0.4.1-dev.29` to `0.4.1-dev.30`. The benchmark ran local binaries
 revision. [Workspace dependencies](Cargo.toml) · [Compose defaults](tools/deployment/package/compose.clp-spider.yaml) ·
 [Helm values](tools/deployment/package-helm/values.yaml) · [Worker image](tools/docker-images/clp-spider-worker/Dockerfile)
 
-### Benchmark harness and records · 30 files, +3,519/−0
+#### Benchmark harness and records · 30 files, +3,519/−0
 
 - `fixtures.py` builds the controlled corpus and registers the HDFS sample. `run.py`
   compares the three policies with real `clp-s` and MongoDB. `verify_fixtures.py` checks
@@ -135,7 +326,7 @@ revision. [Workspace dependencies](Cargo.toml) · [Compose defaults](tools/deplo
   API/browser checks. [Publication driver](tools/scripts/top-n-benchmark/check_publication.py) ·
   [Restart driver](tools/scripts/top-n-benchmark/check_storage_restart.py) · [Saved records](tools/scripts/top-n-benchmark/results)
 
-### Commits through the measured revision
+#### Commits through the measured revision
 
 Counts here are per commit and include documentation where present. A file touched by two
 commits appears in both rows.
@@ -151,7 +342,7 @@ commits appears in both rows.
 | `7cfe074c` | 5 | 251/46 | Adaptive engine comparison and clustered-match workload. |
 | `056a137e` | 8 | 596/20 | Integrated three-policy benchmark, observed widths and adaptive recovery records. |
 
-### Checks on the measured implementation
+#### Checks on the measured implementation
 
 The engine records cover 108 runs through real archive commands. The HTTP records cover
 189 submissions through the release-mode binaries, including the two hit-only workloads.
@@ -160,7 +351,7 @@ blocked-root restart. Earlier seeded WebUI and API observations have their own p
 under “Checks from the original prototype” below. [Binary hashes](tools/scripts/top-n-benchmark/results/adaptive-http-environment.json) ·
 [Publication outcomes](tools/scripts/top-n-benchmark/results/adaptive-publication.jsonl) · [Hit faults](tools/scripts/top-n-benchmark/results/adaptive-hit-faults.jsonl)
 
-## 2. Implementation findings
+### 2. Implementation findings
 
 **A metadata timestamp can exclude the wrong winner.** An archive whose indexed timestamps
 are all negative can also contain a record emitted at zero. Ranking by the raw archive end
@@ -183,9 +374,9 @@ reattach after restarting only the coordinator. The pinned Spider storage servic
 recover a parent waiting on its children. The restart experiment below records the parent
 and child states and the outcome of a fresh control query. [Restart record](tools/scripts/top-n-benchmark/results/adaptive-storage-restart.json)
 
-## 3. Benchmark results
+### 3. Benchmark results
 
-### Setup
+#### Setup
 
 The **flat** control dispatched a hit command for every selected archive and exposed results
 after root success. **Fixed** doubled the width after an inconclusive check. **Adaptive** used
@@ -222,7 +413,7 @@ drivers searched the same archives. Every combined query requested 60,000 ms buc
 | Timestamp tie | `boundary:true` | 1 | 24 | 21 |
 | No matches | `severity:"absent"` | 10 | 0 | 0 |
 
-### Timing and correctness
+#### Timing and correctness
 
 The HTTP driver started the clock immediately before `POST /query`. It read the hit stream with
 `raw_docs=true&sorted=true&early_hits=true` and the timeline stream concurrently. **Table** is
@@ -247,7 +438,7 @@ summaries for the selected archives. All policies matched in all 108 engine tria
 HTTP requests, including warm-ups. [Reference generation](tools/scripts/top-n-benchmark/verify_fixtures.py) ·
 [Reference digests](tools/scripts/top-n-benchmark/results/oracle-adaptive.json)
 
-### End-to-end latency
+#### End-to-end latency
 
 Each cell is median **table / complete** time in seconds across six measured requests. Rows
 marked hit-only omit the timeline. [Combined HTTP trials](tools/scripts/top-n-benchmark/results/adaptive-http-combined.jsonl) ·
@@ -278,7 +469,7 @@ so their timing difference does not establish a benefit from the width estimate 
 Across the seven combined workloads, SQL was still running at hit EOF in 42/42 adaptive and
 42/42 fixed measured requests. The flat control had already succeeded in all 42.
 
-### Batch decisions
+#### Batch decisions
 
 Each sequence gives the number of hit tasks in successive Spider batches. There was one count
 command per selected archive in every combined query. Hit-only queries had zero count commands.
@@ -311,7 +502,7 @@ zero. Adaptive widened to eight, fixed to four. Both found the same 50 rows in t
 Adaptive scanned four additional archives and took longer to deliver the table in every pair.
 The pilot can miss a nearby cluster completely.
 
-### Archive-engine latency
+#### Archive-engine latency
 
 Each cell is median **table / complete** time in seconds over three measured runs. The dispatch
 model and timing boundary differ from the HTTP setup. The difference between the tables is
@@ -335,7 +526,7 @@ On HDFS errors, removing a batch reduced engine table latency from 1.136 s to 0.
 matches clustered in the fifth archive, dispatching four additional searches increased it
 from 0.089 s to 0.121 s.
 
-## 4. Fault tolerance and compatibility
+### 4. Fault tolerance and compatibility
 
 The adaptive fault trials used the real coordinator, Spider, archive commands, databases and
 HTTP API. The worker wrapper held or failed a specified command so the test could control which
@@ -354,7 +545,7 @@ SQL `Running` after reading the complete hit stream. [Publication trials](tools/
 | Exhaust hit retries before publication | CLP failed. The early-hit request returned HTTP 500. |
 | Cancel before publication | CLP cancelled the query. The early-hit request returned HTTP 500. |
 
-### Spider storage restart
+#### Spider storage restart
 
 With 50 hits published and a count worker paused, Spider recorded root 1241 of CLP query 275 as
 `BlockingOnChildren`. The test stopped the coordinator, Spider storage, scheduler and all four
@@ -368,7 +559,7 @@ This repeated the original fixed-policy failure at the same Spider revision. A c
 restart against live storage passed in the separate trial above. [Adaptive restart record](tools/scripts/top-n-benchmark/results/adaptive-storage-restart.json) ·
 [Fixed-policy restart record](tools/scripts/top-n-benchmark/results/storage-restart.json)
 
-### Checks from the original prototype
+#### Checks from the original prototype
 
 **Timestamp bound across datasets.** An engine fixture used real compression, search and MongoDB.
 One archive supplied hits at 7,000 and −5,000 ms. A second archive reported an end of −20,000 ms
@@ -385,7 +576,7 @@ wait for success, an empty published table and a successful flat job without a h
 [Browser observations](tools/scripts/top-n-benchmark/results/browser-readiness.json) ·
 [API compatibility checks](tools/scripts/top-n-benchmark/results/api-readiness.json)
 
-## 5. Measurement limits
+### 5. Measurement limits
 
 Two HTTP attempts were discarded before the retained series (CLP job IDs 78–266). A warm-up
 exposed a worker using an older task package. The workers were restarted and the sparse workload's
@@ -401,11 +592,12 @@ blocker independently of latency.
 
 ## Appendix. Reproducing the runs
 
-Use matching release builds of the CLP coordinator, API server and task package from this branch,
-Spider at `56de3d7c`, and a packaged `clp-s` with its runtime libraries. The launcher describes
+To reproduce the historical tables, use CLP `056a137e` and Spider `56de3d7c`.
+For the direct dependency graph, use matching release builds from this branch and Spider `e8bbfbe5`.
+Both setups require the CLP coordinator, API server and task package, and a packaged `clp-s` with its runtime libraries. The launcher describes
 the required binary paths, credentials, local ports and four-worker configuration. Use disposable
-MariaDB and MongoDB instances. To match the integrated run, start MongoDB 8.0.21 with
-`--wiredTigerCacheSizeGB 1`. Create the two databases in MariaDB and grant the benchmark
+MariaDB and MongoDB instances. The PR #612 run used MongoDB 8.0.32 and the earlier run
+used 8.0.21. Both used `--wiredTigerCacheSizeGB 1` and MariaDB 10.11.16. Create the two databases in MariaDB and grant the benchmark
 accounts access. Run the following from the prototype branch with CLP's job-orchestration
 Python environment active. Choose a fresh fixture directory as `work` and a separate fresh
 `CLP_HOME`. [Service launcher and environment variables](tools/scripts/top-n-benchmark/service.sh)
@@ -437,7 +629,8 @@ python "$bench/verify_fixtures.py" --manifest "$work/manifest.json" \
 Start `bash "$bench/service.sh" spider` and `bash "$bench/service.sh" api` in separate terminals
 with the same environment. The HTTP driver starts a coordinator for each plan and records a
 warm-up and six timed repetitions per policy. To run the hit-only comparison, use `--hit-only --cases dense sparse`
-on both drivers with fresh output filenames and the matching hit-only engine reference.
+on both drivers with fresh output filenames and the matching hit-only engine reference. For
+the PR #612 validation, pass `--repetitions 1` to the engine driver and keep six for HTTP.
 
 ```bash
 python "$bench/http_benchmark.py" --config "$CLP_HOME/clp.json" \
@@ -457,10 +650,20 @@ python "$bench/check_publication.py" --api http://127.0.0.1:54763 --stack "$CLP_
   --coordinator-command bash "$bench/service.sh" coordinator
 ```
 
+On the PR #612 build, run the dependency check against the same services. It uses the dense
+reference produced by the fixture verifier and needs exclusive use of the worker fault controls.
+
+```bash
+python "$bench/check_cutoff_dependency.py" --api http://127.0.0.1:54763 --stack "$CLP_HOME" \
+  --manifest "$work/manifest.json" --oracle "$work/oracle.json" --out "$work/dependency.jsonl" \
+  --coordinator-command bash "$bench/service.sh" coordinator
+```
+
 The two-dataset edge case needs only `clp-s` and a disposable MongoDB database. The storage
 restart check owns its CLP and Spider processes. Run it with a freshly configured and seeded
-stack, with only MariaDB and MongoDB running. It records the persisted root and child states
-and submits a fresh control query after the restart.
+stack, with only MariaDB and MongoDB running. It records the persisted root and child states.
+If Spider restarts, the driver submits a fresh control query. If storage rejects child
+recovery at startup, the driver records the error and rereads the already-published hits.
 
 ```bash
 python "$bench/verify_timestamp_bounds.py" --clp-s "$TOPN_CLP_S" \

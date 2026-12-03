@@ -1,0 +1,100 @@
+{
+  "job": 243,
+  "root": 717,
+  "before_restart": {
+    "clp_status": 1,
+    "spider_jobs": [
+      {
+        "id": 717,
+        "parent_id": null,
+        "root_id": null,
+        "state": "BlockingOnChildren"
+      },
+      {
+        "id": 718,
+        "parent_id": 717,
+        "root_id": 717,
+        "state": "Succeeded"
+      },
+      {
+        "id": 719,
+        "parent_id": 717,
+        "root_id": 717,
+        "state": "Running"
+      },
+      {
+        "id": 720,
+        "parent_id": 718,
+        "root_id": 717,
+        "state": "Succeeded"
+      }
+    ]
+  },
+  "while_stopped": {
+    "clp_status": 1,
+    "spider_jobs": [
+      {
+        "id": 717,
+        "parent_id": null,
+        "root_id": null,
+        "state": "BlockingOnChildren"
+      },
+      {
+        "id": 718,
+        "parent_id": 717,
+        "root_id": 717,
+        "state": "Succeeded"
+      },
+      {
+        "id": 719,
+        "parent_id": 717,
+        "root_id": 717,
+        "state": "Running"
+      },
+      {
+        "id": 720,
+        "parent_id": 718,
+        "root_id": 717,
+        "state": "Succeeded"
+      }
+    ]
+  },
+  "storage_startup_errors": [
+    {
+      "message": "Failed to create runtime.",
+      "error": "child job Id { raw: 719, _marker: PhantomData<spider_core::types::id::JobIdMarker> } can't be recovered: JobLineage { parent_id: Id { raw: 717, _marker: PhantomData<spider_core::types::id::JobIdMarker> }, root_id: Id { raw: 717, _marker: PhantomData<spider_core::types::id::JobIdMarker> } }"
+    }
+  ],
+  "after_failed_startup": {
+    "clp_status": 1,
+    "spider_jobs": [
+      {
+        "id": 717,
+        "parent_id": null,
+        "root_id": null,
+        "state": "BlockingOnChildren"
+      },
+      {
+        "id": 718,
+        "parent_id": 717,
+        "root_id": 717,
+        "state": "Succeeded"
+      },
+      {
+        "id": 719,
+        "parent_id": 717,
+        "root_id": 717,
+        "state": "Running"
+      },
+      {
+        "id": 720,
+        "parent_id": 718,
+        "root_id": 717,
+        "state": "Succeeded"
+      }
+    ]
+  },
+  "original_early_hits_identical_after_restart": true,
+  "original_hit_count": 50,
+  "post_restart_control_job": null
+}
