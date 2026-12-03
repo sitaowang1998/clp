@@ -170,6 +170,7 @@ fn build_compression_task_graph<ManifestType: CompressionManifest>(
                 ValueTypeDescriptor::struct_from_name("CompressionTaskOutput")?,
             )],
             input_sources: None,
+            wait_for: vec![],
         })?;
         inputs.append_shared_task_input(compression_option_input)?;
         inputs.append_shared_task_input(dataset_input)?;

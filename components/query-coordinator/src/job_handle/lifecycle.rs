@@ -582,6 +582,7 @@ mod tests {
                 inputs: vec![],
                 outputs: vec![],
                 input_sources: None,
+                wait_for: vec![],
             })
             .expect("insert one task");
         let job_plan = JobPlan {

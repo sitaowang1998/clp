@@ -21,9 +21,9 @@ allowHostAccessForSbinScripts: true
 
 image:
   clpPackage:
-    repository: "ghcr.io/y-scope/clp/clp-package"
-    pullPolicy: "Always"
-    tag: "main"
+    repository: "localhost/clp/clp-package"
+    pullPolicy: "IfNotPresent"
+    tag: "pr612-e8bbfbe"
   mariadb:
     repository: "mariadb"
     pullPolicy: "Always"
@@ -304,14 +304,19 @@ serviceAccount:
 # Overrides for the Spider subchart's `values.yaml`
 spider:
   image:
-    # Temporary pin: upcoming Spider `main` changes may break, and its next release is a while away.
+    # Build the prototype images from the Spider and CLP revisions in the prototype report.
     scheduler:
-      tag: "sha-56de3d7"
+      repository: "localhost/spider/scheduler"
+      tag: "pr612-e8bbfbe"
+      pullPolicy: "IfNotPresent"
     storage:
-      tag: "sha-56de3d7"
+      repository: "localhost/spider/storage"
+      tag: "pr612-e8bbfbe"
+      pullPolicy: "IfNotPresent"
     worker:
-      repository: "ghcr.io/y-scope/clp/clp-spider-worker"
-      tag: "main"
+      repository: "localhost/clp/clp-spider-worker"
+      tag: "pr612-e8bbfbe"
+      pullPolicy: "IfNotPresent"
   spiderConfig:
     # List of third-party services bundled (deployed) as part of the Spider subchart.
     # Remove a service from this list to use an external instance instead, and configure its

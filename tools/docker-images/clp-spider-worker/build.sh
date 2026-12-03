@@ -9,4 +9,4 @@ repo_root="${script_dir}/../../.."
 
 . "${script_dir}/../utils.sh"
 
-build_clp_image "clp-spider-worker" "${repo_root}" "${script_dir}/Dockerfile"
+build_clp_image "clp-spider-worker" "${repo_root}" "${script_dir}/Dockerfile" --pull=false

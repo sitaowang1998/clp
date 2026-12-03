@@ -90,7 +90,8 @@ pub async fn plan(
             aggregation: output.aggregation,
             batch_size,
             previous_hit_count,
-            batches_left: if output.aggregation.is_some() { 4 } else { 5 },
+            // Spider permits depth 8. A combined query runs its first hit batch at depth 1.
+            batches_left: if output.aggregation.is_some() { 8 } else { 9 },
         };
         // Leave headroom for Spider's graph, input framing and child-job limits.
         if rmp_serde::to_vec_named(&search)

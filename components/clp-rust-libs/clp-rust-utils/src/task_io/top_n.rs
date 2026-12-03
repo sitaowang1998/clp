@@ -11,6 +11,7 @@ use spider_core::task::DataTypeDescriptor;
 use spider_core::task::ExecutionPolicy;
 use spider_core::task::TaskDescriptor;
 use spider_core::task::TaskGraph;
+use spider_core::task::TaskIndex;
 use spider_core::task::TdlContext;
 use spider_core::task::TerminationTaskDescriptor;
 use spider_core::task::ValueTypeDescriptor;
@@ -81,7 +82,13 @@ impl TopNSearch {
         if self.aggregation.is_some() {
             let mut graph = TaskGraph::new(Some(termination_task("query::commit_timeline")), None)?;
             let mut inputs = TaskGraphInputBuilder::new();
-            self.append_control(&mut graph, &mut inputs, "query::start_search", false)?;
+            self.append_control(
+                &mut graph,
+                &mut inputs,
+                "query::start_search",
+                false,
+                vec![],
+            )?;
             Ok((graph, inputs.build()))
         } else {
             self.hit_graph(false)
@@ -110,7 +117,14 @@ impl TopNSearch {
                 remaining.batch_size = actual_width;
             }
             remaining.batches_left = remaining.batches_left.saturating_sub(1);
-            remaining.append_control(&mut graph, &mut inputs, "query::after_batch", true)?;
+            let archive_tasks = (0..graph.get_num_tasks()).collect();
+            remaining.append_control(
+                &mut graph,
+                &mut inputs,
+                "query::finish_hit_batch",
+                true,
+                archive_tasks,
+            )?;
         }
         Ok((graph, inputs.build()))
     }
@@ -169,7 +183,7 @@ impl TopNSearch {
         Ok((graph, inputs.build()))
     }
 
-    /// Builds the regular task that decides whether to submit the next batch.
+    /// Builds the cutoff child for an in-flight `query::after_batch` task.
     ///
     /// # Errors
     ///
@@ -177,7 +191,13 @@ impl TopNSearch {
     pub fn cutoff_graph(&self) -> Result<Graph, Error> {
         let mut graph = TaskGraph::new(None, None)?;
         let mut inputs = TaskGraphInputBuilder::new();
-        self.append_control(&mut graph, &mut inputs, "query::check_cutoff", false)?;
+        self.append_control(
+            &mut graph,
+            &mut inputs,
+            "query::check_cutoff",
+            false,
+            vec![],
+        )?;
         Ok((graph, inputs.build()))
     }
 
@@ -187,6 +207,7 @@ impl TopNSearch {
         inputs: &mut TaskGraphInputBuilder,
         function: &str,
         returns_job_id: bool,
+        wait_for: Vec<TaskIndex>,
     ) -> Result<(), Error> {
         graph.insert_task(TaskDescriptor {
             tdl_context: context(function),
@@ -200,6 +221,7 @@ impl TopNSearch {
                 vec![]
             },
             input_sources: None,
+            wait_for,
         })?;
         inputs.append_task_input(self)?;
         Ok(())
@@ -279,6 +301,7 @@ pub fn append_archive_tasks<'archive>(
             ],
             outputs: vec![],
             input_sources: None,
+            wait_for: vec![],
         })?;
         inputs.append_shared_task_input(job)?;
         inputs.append_shared_task_input(query)?;
@@ -325,6 +348,7 @@ mod tests {
 
     use non_empty_string::NonEmptyString;
     use spider_core::task::ExecutionPolicy;
+    use spider_core::task::TaskGraph;
 
     use super::HitProgress;
     use super::SearchArchive;
@@ -387,6 +411,83 @@ mod tests {
         let (_, inputs) = resumed.hit_graph(false)?;
         let tail: TopNSearch = rmp_serde::from_slice(&inputs.into_positional_inputs(identity)[5])?;
         assert_eq!(tail.batch_size.get(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn cutoff_waits_for_all_archives_and_keeps_its_external_search_input() -> anyhow::Result<()> {
+        let mut search = search_fixture()?;
+        search.batch_size = NonZeroUsize::new(3).expect("3 is positive");
+        let (graph, input) = search.hit_graph(true)?;
+        let graph = TaskGraph::from_msgpack(&graph.to_msgpack()?)?;
+
+        let cutoff = graph
+            .get_task(3)
+            .expect("the cutoff follows three archives");
+        assert_eq!(
+            cutoff.get_tdl_context().task_func,
+            "query::finish_hit_batch"
+        );
+        assert_eq!(cutoff.get_parent_indices(), &[0, 1, 2]);
+        assert!(cutoff.is_input_task());
+        assert!(cutoff.is_output_task());
+        assert_eq!(cutoff.get_input_dep_indices().len(), 1);
+        for index in 0..3 {
+            let leaf = graph.get_task(index).expect("archive is in the batch");
+            assert!(leaf.is_root_task());
+            assert_eq!(leaf.get_child_indices(), &[3]);
+            assert_eq!(leaf.get_output_dep_indices(), &Vec::<usize>::new());
+        }
+        let values = input.into_positional_inputs(identity);
+        assert_eq!(graph.get_task_graph_input_indices().len(), values.len());
+        let continuation: TopNSearch = rmp_serde::from_slice(&values[15])?;
+        assert_eq!(continuation.job_id, search.job_id);
+        assert_eq!(continuation.archives.len(), 5);
+        assert_eq!(continuation.batches_left, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn last_combined_batch_returns_the_job_id_for_publication() -> anyhow::Result<()> {
+        let mut search = search_fixture()?;
+        search.batches_left = 1;
+        let (graph, inputs) = search.hit_graph(true)?;
+        let cutoff = graph
+            .get_task(8)
+            .expect("the final cutoff follows eight archives");
+        assert_eq!(cutoff.get_parent_indices(), &(0..8).collect::<Vec<_>>());
+        assert_eq!(cutoff.get_output_dep_indices().len(), 1);
+        assert_eq!(
+            graph.get_task_graph_output_indices(),
+            *cutoff.get_output_dep_indices()
+        );
+        assert_eq!(
+            graph
+                .get_commit_task_descriptor()
+                .expect("combined hits have a commit")
+                .tdl_context
+                .task_func,
+            "query::publish_hits"
+        );
+        let values = inputs.into_positional_inputs(identity);
+        let remaining: TopNSearch = rmp_serde::from_slice(&values[40])?;
+        assert_eq!(remaining.job_id, search.job_id);
+        assert!(remaining.archives.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn in_flight_helpers_preserve_their_standalone_cutoff_contract() -> anyhow::Result<()> {
+        let search = search_fixture()?;
+        let (graph, inputs) = search.cutoff_graph()?;
+        let cutoff = graph.get_task(0).expect("a legacy cutoff is a single task");
+        assert_eq!(graph.get_num_tasks(), 1);
+        assert_eq!(cutoff.get_tdl_context().task_func, "query::check_cutoff");
+        assert!(cutoff.is_root_task());
+        assert_eq!(graph.get_task_graph_output_indices(), Vec::<usize>::new());
+        let values = inputs.into_positional_inputs(identity);
+        let resumed: TopNSearch = rmp_serde::from_slice(&values[0])?;
+        assert_eq!(resumed.batches_left, search.batches_left);
         Ok(())
     }
 

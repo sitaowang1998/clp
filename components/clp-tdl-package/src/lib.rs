@@ -39,6 +39,7 @@ spider_tdl::register_tdl_package! {
         task::query::top_n::start_search_task,
         task::query::top_n::after_batch_task,
         task::query::top_n::check_cutoff_task,
+        task::query::top_n::finish_hit_batch_task,
         task::query::top_n::publish_hits_task,
     ],
 }

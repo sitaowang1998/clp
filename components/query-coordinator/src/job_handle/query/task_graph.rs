@@ -67,6 +67,7 @@ pub(super) fn build_query_task_graph(
             inputs: vec![],
             outputs: vec![],
             input_sources: None,
+            wait_for: vec![],
         })?;
         return Ok((graph, TaskGraphInputBuilder::new().build()));
     }

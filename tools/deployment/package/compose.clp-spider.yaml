@@ -1,6 +1,6 @@
 x-clp-spider-worker-defaults: &clp_spider_worker_defaults
   image: >-
-    ${CLP_SPIDER_WORKER_CONTAINER_IMAGE_REF:-ghcr.io/y-scope/clp/clp-spider-worker:main}
+    ${CLP_SPIDER_WORKER_CONTAINER_IMAGE_REF:-localhost/clp/clp-spider-worker:pr612-e8bbfbe}
   user: "${CLP_FIRST_PARTY_SERVICE_UID_GID:-1000:1000}"
   extra_hosts:
     - "${CLP_EXTRA_HOST_DATABASE_NAME:-noop-db}=${CLP_EXTRA_HOST_DATABASE_ADDR:-127.0.0.2}"
@@ -25,11 +25,11 @@ x-clp-spider-worker-env-defaults: &clp_spider_worker_env_defaults
 services:
   spider-scheduler:
     image: >-
-      ${SPIDER_SCHEDULER_IMAGE_REF:-ghcr.io/y-scope/spider/scheduler:sha-56de3d7}
+      ${SPIDER_SCHEDULER_IMAGE_REF:-localhost/spider/scheduler:pr612-e8bbfbe}
 
   spider-storage:
     image: >-
-      ${SPIDER_STORAGE_IMAGE_REF:-ghcr.io/y-scope/spider/storage:sha-56de3d7}
+      ${SPIDER_STORAGE_IMAGE_REF:-localhost/spider/storage:pr612-e8bbfbe}
 
   spider-worker:
     <<: *clp_spider_worker_defaults

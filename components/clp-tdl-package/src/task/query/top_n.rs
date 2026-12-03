@@ -49,9 +49,35 @@ pub(crate) fn after_batch_task(
 
 #[task(name = "query::check_cutoff")]
 pub(crate) fn check_cutoff_task(ctx: TaskContext, search: TopNSearch) -> Result<(), TdlError> {
-    let mut search = search;
+    finish_hit_batch(&ctx, search).map(|_| ())
+}
+
+#[task(name = "query::finish_hit_batch")]
+pub(crate) fn finish_hit_batch_task(
+    ctx: TaskContext,
+    search: TopNSearch,
+) -> Result<QueryJobId, TdlError> {
+    finish_hit_batch(&ctx, search)
+}
+
+#[task(name = "query::publish_hits")]
+pub(crate) fn publish_hits_task(ctx: TaskContext) -> Result<(), TdlError> {
+    let outputs = ctx
+        .get_task_graph_outputs()?
+        .context("missing batch outputs")
+        .map_err(task_error)?;
+    let [id] = outputs.as_slice() else {
+        return Err(TdlError::ExecutionError(
+            "expected one CLP query ID".to_owned(),
+        ));
+    };
+    let job_id = rmp_serde::from_slice(id).map_err(task_error)?;
+    runtime().block_on(publish_hits(job_id)).map_err(task_error)
+}
+
+fn finish_hit_batch(ctx: &TaskContext, mut search: TopNSearch) -> Result<QueryJobId, TdlError> {
     let Some(next_bound) = search.archives.first().map(|next| next.upper_bound) else {
-        return Ok(());
+        return Ok(search.job_id);
     };
     let collection = runtime()
         .block_on(indexed_hits(search.job_id))
@@ -84,22 +110,7 @@ pub(crate) fn check_cutoff_task(ctx: TaskContext, search: TopNSearch) -> Result<
         let (graph, inputs) = search.hit_graph(false).map_err(task_error)?;
         ctx.create_child_job_submission(&graph, &inputs)?;
     }
-    Ok(())
-}
-
-#[task(name = "query::publish_hits")]
-pub(crate) fn publish_hits_task(ctx: TaskContext) -> Result<(), TdlError> {
-    let outputs = ctx
-        .get_task_graph_outputs()?
-        .context("missing batch outputs")
-        .map_err(task_error)?;
-    let [id] = outputs.as_slice() else {
-        return Err(TdlError::ExecutionError(
-            "expected one CLP query ID".to_owned(),
-        ));
-    };
-    let job_id = rmp_serde::from_slice(id).map_err(task_error)?;
-    runtime().block_on(publish_hits(job_id)).map_err(task_error)
+    Ok(search.job_id)
 }
 
 async fn hits_collection(job_id: QueryJobId) -> anyhow::Result<Collection<Document>> {
