@@ -187,8 +187,7 @@ class _EngineSearch:
             elif floor is not None and floor > next_bound:
                 end = searched
             elif count is None:
-                if plan != "constant":
-                    width *= 2
+                width = self.batch_size if plan == "constant" else width * 2
             elif count == previous_count:
                 width *= 4
             else:
