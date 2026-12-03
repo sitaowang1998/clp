@@ -187,7 +187,7 @@ class _EngineSearch:
             elif floor is not None and floor > next_bound:
                 end = searched
             elif count is None:
-                width = self.batch_size if plan == "constant" else width * 2
+                width *= 2
             elif count == previous_count:
                 width *= 4
             else:
@@ -280,7 +280,7 @@ def main() -> None:
     parser.add_argument(
         "--plans",
         nargs="+",
-        choices=["flat", "fixed", "batched", "constant", "adaptive"],
+        choices=["flat", "fixed", "batched", "adaptive"],
         default=["flat", "fixed", "adaptive"],
     )
     parser.add_argument("--slots", default=4, type=int)

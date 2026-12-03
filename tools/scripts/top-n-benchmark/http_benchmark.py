@@ -30,8 +30,8 @@ def coordinator(command: list[str], batch: int, plan: str = "adaptive") -> Itera
     """Run exactly one coordinator until the current block finishes."""
     env = {**os.environ, "CLP_TOP_N_BATCH_SIZE": str(batch)}
     env.pop("CLP_TOP_N_BATCH_POLICY", None)
-    if plan in {"fixed", "batched", "constant"}:
-        env["CLP_TOP_N_BATCH_POLICY"] = "fixed" if plan == "batched" else plan
+    if plan in {"fixed", "batched"}:
+        env["CLP_TOP_N_BATCH_POLICY"] = "fixed"
     with subprocess.Popen(command, env=env) as process:
         try:
             time.sleep(1)
@@ -263,7 +263,7 @@ def main() -> None:
     parser.add_argument("--cases", choices=CASES, nargs="+", default=list(CASES))
     parser.add_argument(
         "--plans",
-        choices=["flat", "fixed", "constant", "adaptive", "batched"],
+        choices=["flat", "fixed", "adaptive", "batched"],
         nargs="+",
         default=["flat", "fixed", "adaptive"],
     )
