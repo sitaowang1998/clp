@@ -1,185 +1,369 @@
-# Early termination for top-N search — prototype report
+# Top-N search on Spider — prototype report
 
-We measured finite top-N searches on CLP `91eb91cb` with Spider PR #612 at `e8bbfbe5`.
-Across all 84 timed combined queries using a job tree, the client received the final hit
-table while the query was still running. On HDFS match-all, adaptive batching searched two
-of 32 archives for hits and delivered the top 50 in a median of 2.244 s. The timeline still
-counted all 32. [Design](query-early-termination.md) · [Spider PR #612](https://github.com/y-scope/spider/pull/612)
+The prototype returns the final top-N table as soon as the hit branch finishes, while the
+timeline continues counting. On the 32-archive HDFS match-all query, the adaptive policy
+searched two archives for hits and all 32 for counts. The final table reached the client
+in a median of **3.210 s**, against **14.817 s** for flat dispatch. All 84 timed combined
+requests using a tree delivered their complete table while SQL still reported the job running.
+A query with a single match in the oldest archive shows the cost of batching. All plans
+searched the same 24 archives for hits. Flat dispatch delivered the table in 0.578 s median,
+against 0.811 s for adaptive and 1.207 s for constant width. [Design](query-early-termination.md)
 
-## How a hit batch finishes
+We measured this on December 3, 2026. The implementation is CLP `91eb91cb` on
+`early-termination/prototype`, with Spider `e8bbfbe5`. The branch also contains a benchmark
+checkout for a constant-width policy.
+All policies use the same archive search and, where a tree is used, the same task dependency.
+The main rollout issue is a Spider storage restart with an active child. [Spider PR #612](https://github.com/y-scope/spider/pull/612) · [Restart evidence](#storage-restart-with-an-active-child)
 
-Each archive task writes its candidates to MongoDB. The batch's cutoff task takes the
-remaining search state as a graph input and lists the archive tasks in Spider's
-`wait_for`. Once all those tasks succeed, the cutoff can decide whether to submit
-another batch. This ordering matters when an archive writes candidates and then retries.
+## 1. Detailed changelist
 
-```mermaid
-flowchart TD
-    subgraph batch["Hit batch with unopened archives"]
-        searches["Archive search tasks"]
-        cutoff["finish_hit_batch"]
-        searches -->|Every archive task succeeds| cutoff
-    end
-    cutoff -->|Eligible archives remain| next["Submit next hit batch as a child"]
-    cutoff -->|No eligible archives remain| done["Hit subtree completes"]
-    next -->|Child subtree succeeds| done
-    done -->|Combined query| publish("publish_hits")
-```
+The runtime diff from the CLP base `90b89523` to `91eb91cb` covers 43 files
+(+1,372/−215). This includes the Rust crates, WebUI, generated schemas, Cargo pins and
+deployment configuration. The benchmark drivers and their records are counted separately
+from that diff.
 
-## Detailed changelist
+**Coordinator and graph construction.** The coordinator (5 files) freezes the dataset, UUID,
+execution policy and upper timestamp bound of each selected archive. It chooses the plan and
+records the root Spider ID. SQL `num_tasks` records the number of selected archives on a tree.
+Shared Rust types (4 files) serialize the selection into `TopNSearch`. Its graph builder
+places each archive task index in the cutoff’s `wait_for` and carries the unopened suffix
+directly into the cutoff. A graph output supplies the CLP query ID to the hit commit, since
+SQL records only the root Spider ID. [Planner](components/query-coordinator/src/job_handle/query/plan.rs) ·
+[Job lifecycle](components/query-coordinator/src/job_handle/lifecycle.rs) · [Graph builder](components/clp-rust-libs/clp-rust-utils/src/task_io/top_n.rs)
 
-- **Shared graph builder.** After inserting the archive tasks, the builder uses their task
-  indices for the finish task's `wait_for`. A combined query's first batch always includes
-  the dependent task so `publish_hits` receives the query ID. A later batch with no remaining
-  archives has only search tasks. [Hit graph](components/clp-rust-libs/clp-rust-utils/src/task_io/top_n.rs)
-- **Worker package.** `finish_hit_batch` reads persisted hits from the MongoDB primary, applies
-  the selected policy, submits a child if necessary and returns the CLP query ID. With an empty
-  suffix it returns the ID immediately. `publish_hits` uses it to mark the table ready while the
-  SQL job is running. [Worker tasks](components/clp-tdl-package/src/task/query/top_n.rs)
-- **Coordinator.** The planner orders archives across datasets by timestamp upper bound and freezes
-  the selection in the task input. Each continuation adds one tree level. The depth budget allows
-  eight hit batches for combined queries and nine for hit-only queries. [Planner](components/query-coordinator/src/job_handle/query/plan.rs)
-- **Results API and WebUI.** The API accepts `early_hits=true` on finite combined queries.
-  The native search page uses separate hit and timeline streams so the user can read and export
-  the table while waiting for the histogram. [API readiness](components/api-server/src/client/query/job.rs) ·
-  [Native search state](components/webui/packages/client/src/pages/SearchPage/SearchState/index.tsx)
-- **Runtime.** CLP's Rust dependencies and the Compose and Helm image references select
-  the same Spider revision. The worker image builds on the matching Spider worker.
-  [Dependency pin](Cargo.toml) · [Worker image](tools/docker-images/clp-spider-worker/Dockerfile)
-- **Benchmark.** The engine driver uses the planner’s batch depth budgets. The worker wrapper
-  can hold an archive after a successful core write. The dependency check uses this boundary to
-  exercise release, retry and failure through the live API and inspect the persisted graph.
-  [Engine driver](tools/scripts/top-n-benchmark/run.py) · [Dependency check](tools/scripts/top-n-benchmark/check_cutoff_dependency.py)
+**CLP task package** (7 files). `start_search` submits sibling hit and timeline jobs.
+`finish_hit_batch` reads the primary after the hit tasks succeed and submits the next
+eligible child if necessary. `publish_hits` upserts the readiness marker under the SQL row
+lock. The timeline child runs one count command per selected archive without a hit limit
+and supplies all contributions for the root commit. [Hit tasks](components/clp-tdl-package/src/task/query/top_n.rs) ·
+[Archive commands](components/clp-tdl-package/src/task/query/search.rs)
 
-## Does the cutoff wait for the last archive?
+**API, schemas and WebUI.** The results API (4 files) accepts `early_hits`. For a finite
+combined request it polls SQL status and the primary MongoDB collection and releases the
+reader on publication or SQL success. The worker and API share an event filter so readiness
+markers never count as hits. The WebUI and schemas (14 files) expose the parameter, opt the
+native table into early delivery and track hit and timeline EOF by job ID. A user can export
+a completed table and cancel an outstanding timeline. [Results client](components/api-server/src/client/query/results.rs) ·
+[Event filter](components/clp-rust-libs/clp-rust-utils/src/job_config/mod.rs) ·
+[Search state](components/webui/packages/client/src/pages/SearchPage/SearchState/index.tsx) · [API schema](docs/src/_static/generated/api-server-openapi.json)
 
-We ran a combined top-50 query against the 24-archive controlled fixture and held one of
-the two pilot archive tasks after `clp-s` returned successfully. At that point MongoDB
-already contained 50 candidates from each archive. This is the point at which an eager
-cutoff could make a plausible decision while one of its predecessors can still fail.
+**Spider integration** (9 files). Cargo, the worker image, Compose and Helm pin a matching
+Spider revision so storage enforces the submitted task edges. Compression task descriptors
+supply an empty dependency list. The live benchmark ran native release binaries. The
+deployment checks verified image resolution in Compose and Helm. [Cargo pins](Cargo.toml) ·
+[Worker image](tools/docker-images/clp-spider-worker/Dockerfile) · [Helm values](tools/deployment/package-helm/values.yaml)
 
-The persisted batch graph named archive tasks 0 and 1 in the cutoff's `wait_for`. During
-each hold, CLP still reported the query running. MongoDB had neither the index the cutoff
-creates on its first read nor the hit-publication marker. Spider had registered only the
-pilot hit batch. We observed the following outcomes after letting the worker proceed.
+The benchmark has two independent ways to observe work. A wrapper logs every real `clp-s`
+invocation, including retries. After timing ends, the HTTP driver reads the persisted Spider
+graphs and counts the hit tasks in each batch. The direct engine driver runs `clp-s` and
+MongoDB queries without the coordinator or Spider. This makes it possible to check the
+returned events, the number of archive commands and the actual batch widths for the same
+request. [HTTP driver](tools/scripts/top-n-benchmark/http_benchmark.py) · [Scan recorder](tools/scripts/top-n-benchmark/record-scans.sh) · [Engine driver](tools/scripts/top-n-benchmark/run.py)
 
-| Action after the core write | What Spider and the client observed |
+## 2. Benchmark setup
+
+We wanted to know when early termination saves archive work, what the user gains by separating
+the table from the timeline, and how much the choice of batch width matters. All three tree
+policies start with two archives. One query runs at a time on four Spider execution managers
+on a single Xeon E5-2630 v3 host with 32 logical CPUs. MariaDB 10.11.16 stores job state.
+MongoDB 8.0.32 stores search results with a 1 GiB WiredTiger cache. The coordinator polls
+at 20 ms, and the API polls with a 10–20 ms backoff.
+
+| Plan in the results | How the next hit batch is chosen |
 | --- | --- |
-| Release the archive | The next hit batch was a direct child of the pilot. The API delivered the reference 50 hits and all 24 timeline buckets (24,576 matches). |
-| Fail the first attempt, hold the retry after its write, then release it | The retry still showed exactly 100 stored candidates and the same pending work. After release the query produced the same hits and timeline. |
-| Fail both attempts | The query failed. Its 100 stored candidates remained unpublished, the cutoff index was absent, and Spider registered no successor. The early-hits endpoint returned HTTP 500. |
+| Flat | Submit all selected archives. For a combined query each task runs both a hit command and a count command, and the client waits for SQL success. |
+| Constant width (`constant`, benchmark checkout) | Search two archives per batch. Stop when the Nth hit outranks the largest unopened bound. At Spider’s final permitted depth, dispatch the whole remainder. |
+| Fixed doubling (`fixed`) | Use the same Nth-row read and stopping rule as constant width. Double the width after each batch. |
+| Adaptive (`adaptive`) | Forecast width from the distinct hits gained while under N. At N, trim every strictly older archive from the suffix and double the width over the eligible prefix. |
 
-The check reads the persisted task definitions and job parent IDs, the query's SQL status,
-and the MongoDB collection. The attempt count comes from the worker wrapper. [Fault-injection records](tools/scripts/top-n-benchmark/results/control-dependency-faults.jsonl)
+Constant width versus doubling isolates the growth schedule. Adaptive versus doubling also
+changes the MongoDB progress read and how much of the remaining selection can be pruned at
+one boundary. Flat versus a tree includes the effect of publishing hits independently of the
+timeline. Those distinctions matter when two policies run the same number of scans but
+produce different table times.
 
-Holding a timeline archive instead exercised the other side of the publication boundary.
-The client received the final hit stream while SQL was running in all five cases, including
-an empty result. Releasing the count task or restarting only the coordinator allowed the
-timeline to finish. Failing the count task or cancelling the query caused the timeline
-request to return HTTP 500. In both cases the client could still reread the identical
-published hits. Three further hit-side checks covered retry success, retry exhaustion
-and cancellation before publication. [Publication records](tools/scripts/top-n-benchmark/results/control-dependency-publication.jsonl) ·
-[Hit-side fault records](tools/scripts/top-n-benchmark/results/control-dependency-hit-faults.jsonl)
+### Workloads and reference answers
 
-## Query performance on the control-dependency build
+The 24 controlled archives each contain 8,192 records. The HDFS sample comprises 32 of 658
+archives, selected across their end-time range, with 28,678,263 events and 238,890,153
+compressed bytes. Every combined query uses one-minute buckets. The two hit-only workloads
+use the same query and N as their combined counterparts. [Fixture manifest](tools/scripts/top-n-benchmark/results/fixtures.json) · [Query definitions](tools/scripts/top-n-benchmark/run.py)
 
-The controlled corpus contained 24 archives of 8,192 records each. The HDFS fixture selected 32
-archives across the end-time range of an existing set of 658. Those 32 contained 28,678,263
-events occupying 10,019,402,439 uncompressed bytes and 238,890,153 compressed bytes. Both
-drivers searched the same archives. Every combined query requested 60,000 ms buckets.
-[Fixture manifest](tools/scripts/top-n-benchmark/results/fixtures.json) · [Workload definitions](tools/scripts/top-n-benchmark/run.py)
-
-| Case | KQL | N | Matching events | Occupied buckets |
+| Query | What it exercises | N | Matches | Occupied buckets |
 | --- | --- | ---: | ---: | ---: |
-| HDFS errors | `message:"* ERROR *"` | 50 | 445 | 144 |
-| HDFS match-all | `*` | 50 | 28,678,263 | 2,900 |
-| Frequent error | `severity:"error"` | 50 | 24,576 | 24 |
-| Fifth archive | `message:"event from worker 19, request *"` | 50 | 8,192 | 1 |
-| One old match | `rare:true` | 50 | 1 | 1 |
-| Timestamp tie | `boundary:true` | 1 | 24 | 21 |
-| No matches | `severity:"absent"` | 10 | 0 | 0 |
+| HDFS match-all | Every archive contributes counts, newest archives fill the table | 50 | 28,678,263 | 2,900 |
+| HDFS errors | `message:"* ERROR *"` across overlapping archive time ranges | 50 | 445 | 144 |
+| Frequent error | `severity:"error"` throughout the controlled corpus | 50 | 24,576 | 24 |
+| Fifth archive | All matches lie just beyond the pilot, in the fifth archive | 50 | 8,192 | 1 |
+| One old match | `rare:true` matches once in the oldest archive | 50 | 1 | 1 |
+| Timestamp tie | `boundary:true` gives competing events at the upper bound | 1 | 24 | 21 |
+| No matches | `severity:"absent"` exhausts the selection | 10 | 0 | 0 |
 
-Flat dispatch searches every selected archive. Fixed doubling and adaptive batching use the
-same job tree and cutoff dependency. One client submitted one query at a time to four
-Spider workers. Both tree plans started with two archives. Each policy and case had one
-warm-up and six measured HTTP submissions, with policy order rotated between rounds.
-The separate engine run used one warm-up and one measured trial and overlapped a Rust
-build. Its 54 trials provide a correctness and batch-selection check. Controlled hits and histograms matched input-derived digests. HDFS hits matched an exhaustive
-scan, and HDFS bucket totals matched the ingestion summaries. [Combined engine trials](tools/scripts/top-n-benchmark/results/control-dependency-engine-combined.jsonl) ·
-[Hit-only engine trials](tools/scripts/top-n-benchmark/results/control-dependency-engine-hit-only.jsonl)
+For each request the driver compared **ordered event identities and timestamps** with an
+exhaustive scan. For combined requests it also compared the ordered bucket timestamps and
+counts. The controlled corpus has answers computed from its generated input, and the HDFS
+histograms have an independent check against ingestion summaries. These checks catch
+selecting the wrong event at a tie as well as returning the wrong number of results.
+[Reference verifier](tools/scripts/top-n-benchmark/verify_fixtures.py)
 
-Each cell gives median **table / complete** time in seconds across six measured requests.
-Table time ends when the client has received every hit. Complete time includes timeline EOF
-when requested and confirmation of SQL success. [Combined HTTP trials](tools/scripts/top-n-benchmark/results/control-dependency-http-combined.jsonl) ·
-[Hit-only HTTP trials](tools/scripts/top-n-benchmark/results/control-dependency-http-hit-only.jsonl) ·
-[Environment and binary hashes](tools/scripts/top-n-benchmark/results/control-dependency-environment.json)
+### What the clock measures
 
-| Query | Flat (s) | Fixed (s) | Adaptive (s) |
-| --- | ---: | ---: | ---: |
-| HDFS errors | 1.710 / 1.711 | 1.952 / 2.000 | 1.777 / 1.829 |
-| HDFS match-all | 13.102 / 13.117 | 2.201 / 2.702 | 2.244 / 2.787 |
-| Frequent error | 0.524 / 0.526 | 0.432 / 0.482 | 0.418 / 0.475 |
-| Fifth archive | 0.423 / 0.424 | 0.352 / 0.405 | 0.350 / 0.383 |
-| One old match | 0.391 / 0.398 | 0.511 / 0.543 | 0.486 / 0.543 |
-| Timestamp tie | 0.517 / 0.519 | 0.426 / 0.470 | 0.405 / 0.437 |
-| No matches | 0.377 / 0.384 | 0.487 / 0.558 | 0.476 / 0.537 |
-| Frequent error, hit-only | 0.344 / 0.345 | 0.266 / 0.267 | 0.263 / 0.264 |
-| One old match, hit-only | 0.220 / 0.221 | 0.373 / 0.375 | 0.331 / 0.333 |
+Timing starts just before the HTTP `POST /query`. The driver opens the sorted raw-hit stream
+with `early_hits=true` and the timeline stream concurrently. **Table** ends when the client
+receives hit EOF, including for a zero-row table. **Complete** ends when every requested
+stream has reached EOF and the client has observed SQL success. Browser rendering is outside
+these measurements. SQL status is sampled again at hit EOF to determine whether the client
+actually received a final table while the query was running.
 
-All 189 requests in the timing table, including warm-ups, matched the reference. The 147
-combined requests checked both hits and histogram buckets. The 42 hit-only requests checked
-the ordered hits and recorded zero count scans.
-In all 84 measured tree queries the client had the complete table while SQL still reported
-the query running. All 42 measured flat queries had already succeeded at table EOF. The
-largest reduction in table latency came on HDFS match-all, where each tree searched only
-two archives for hits while the timeline covered all 32. In the adaptive runs, table EOF
-preceded timeline EOF by a median of 0.548 s on match-all and 0.052 s on HDFS errors.
-On the single-old-match and empty queries every archive needed a hit search, and flat
-dispatch delivered the table first.
+For combined queries, the driver ran a warm-up and four complete timed rounds, rotating
+the policies so each occupied every timing position once. Each policy block started its
+own coordinator. The direct-engine series used one warm-up and one measured trial per
+combination. All 72 trials matched the reference. They overlapped compilation, so we use
+them to check correctness and batch selection. All client latencies below come from the
+HTTP run. [Benchmark environment and binary hashes](tools/scripts/top-n-benchmark/results/batch-width-environment.json)
 
-The first hit-only timing series crossed a MongoDB outage after 26 completed requests.
-Docker reported exit code 139 with no OOM event. Job 177 succeeded after a replacement
-cache started on the same port, taking 69.68 s. We excluded that entire hit-only series
-and reran all 42 requests against the fresh cache for the table above.
-The combined-query measurements had already finished. The failed container was
-auto-removed, so its diagnostic log was unavailable.
+## 3. Results
+
+### Combined search and timeline
+
+Each cell is median **table / complete** time in seconds across four timed requests. All
+140 retained requests, including the 28 warm-ups, returned the expected hits and histogram.
+Every measured tree request (84/84) delivered the complete table while SQL still reported
+the query running. All 28 measured flat requests had already succeeded by table EOF.
+[Combined HTTP trials](tools/scripts/top-n-benchmark/results/batch-width-http-combined.jsonl)
+
+| Query | Flat | Constant width | Fixed doubling | Adaptive |
+| --- | ---: | ---: | ---: | ---: |
+| HDFS match-all | 14.817 / 14.832 | 3.289 / 3.879 | 3.124 / 3.799 | 3.210 / 3.866 |
+| HDFS errors | 3.258 / 3.267 | 2.493 / 2.593 | 3.633 / 3.831 | 3.161 / 3.352 |
+| Frequent error | 0.901 / 0.902 | 1.228 / 1.310 | 2.299 / 2.418 | 1.262 / 1.324 |
+| Fifth archive | 0.838 / 0.842 | 0.908 / 1.047 | 1.113 / 1.256 | 0.521 / 0.582 |
+| One old match | 0.578 / 0.585 | 1.207 / 1.276 | 1.617 / 1.774 | 0.811 / 0.873 |
+| Timestamp tie | 1.654 / 1.660 | 0.709 / 0.791 | 1.980 / 2.099 | 0.902 / 0.968 |
+| No matches | 0.568 / 0.574 | 0.988 / 1.153 | 1.256 / 1.787 | 0.691 / 1.012 |
+
+On HDFS match-all, all three tree policies found the final 50 hits in the two-archive
+pilot. The adaptive table arrived **11.607 s earlier** than flat at the median of the four
+within-round differences. It arrived **0.655 s before the histogram** in the same request
+(median). This is the benefit of skipping 30 hit scans and publishing the table while the
+timeline finishes. The three tree policies chose identical hit batches on this query.
+
+HDFS errors behaved differently. Constant width had the lowest table median at 2.493 s, yet
+it beat adaptive in only two of four paired rounds. Adaptive beat doubling in all four, with
+a median paired saving of 0.363 s. The following ranges give the smallest and largest
+observed **table** times in seconds. Four observations on a shared machine support a clear
+work-count comparison and a much weaker ranking when the latency ranges overlap.
+
+| Workload | Flat range | Constant range | Doubling range | Adaptive range |
+| --- | ---: | ---: | ---: | ---: |
+| HDFS match-all | 13.840–24.514 | 2.442–6.118 | 2.427–3.460 | 2.642–3.675 |
+| HDFS errors | 1.779–4.909 | 2.276–4.121 | 3.460–3.839 | 2.264–3.564 |
+
+**Measured population.** After the combined warm-up and four complete rounds, MongoDB exited
+with code 139 during query 143. Its log reported “Too many open files” at a soft limit of
+1,024. We excluded the entire interrupted round, including the one request that had finished.
+A fresh results cache with a verified limit of 64,000 stayed up. During the next warm-up,
+query 158 exceeded its 10 s archive-task timeout. MongoDB logged writes taking 15–20 s and
+MariaDB logged slow commits. A fresh CLP and Spider setup also failed an untimed smoke check.
+The table uses the four complete position-balanced rounds preceding these failures.
+
+### Hit-only search
+
+The two hit-only workloads measure the cost of each policy when the client requests only the
+ordered table. All four policies ran with MongoDB’s data and journal on
+tmpfs, after the disk-backed results cache and database stalls made further combined timing
+unreliable. MariaDB and the archives remained on disk. Compare policies **within this table**.
+Subtracting these times from the combined times would mix the effect of a timeline with a
+change in result-cache storage. [Hit-only HTTP trials](tools/scripts/top-n-benchmark/results/batch-width-http-hit-only.jsonl)
+
+Each cell is median **table / complete** time in seconds across eight timed requests.
+All 72 requests including warm-ups matched the reference, ran zero count commands and had the
+expected persisted batch widths. All 64 timed requests reported SQL success by table EOF.
+
+| Query | Flat | Constant width | Fixed doubling | Adaptive |
+| --- | ---: | ---: | ---: | ---: |
+| Frequent error, hit-only | 2.188 / 2.190 | 4.791 / 4.792 | 2.666 / 2.667 | 3.311 / 3.312 |
+| One old match, hit-only | 1.120 / 1.121 | 8.393 / 8.394 | 5.496 / 5.498 | 1.514 / 1.515 |
+
+With one match in the oldest archive, all policies opened 24 archives. Constant width needed
+nine rounds, doubling needed four and adaptive needed three. Adaptive delivered the table
+earlier than either of the other tree policies in seven of eight paired rounds. The frequent
+error illustrates how variable the timing was: adaptive searched exactly four archives
+in every request, yet its observed table times ranged from **0.334 to 59.625 s**. The
+59.625 s observation is included. The scan counts and round counts are reproducible on this
+fixture, while absolute latency is sensitive to conditions on the shared host.
 
 ### Batch decisions
 
-On HDFS errors, the two-archive pilot returned five hits for a top-50 request. Adaptive
-batching opened 18 more archives to cover the 45-hit deficit at that rate. Those archives
-added seven hits, and the third batch searched the remaining 12. Fixed doubling searched
-batches of 2, 4, 8 and 16. By then the Nth timestamp was newer than both unopened archives,
-so fixed searched 30 of 32 archives. Both policies counted all 32 for the timeline.
+Each entry below gives the number of **hit archives** opened in successive batches. Flat
+dispatch opens all 24 controlled archives or all 32 HDFS archives in one job. The timeline
+always counts that full selection. A multiplication sign denotes repeated batches of the same
+width, so `7 × 2, 18` means seven batches of two and a final batch of 18. [Combined engine records](tools/scripts/top-n-benchmark/results/batch-width-engine-combined.jsonl) · [Hit-only engine records](tools/scripts/top-n-benchmark/results/batch-width-engine-hit-only.jsonl)
 
-The fifth-archive workload shows the cost of a pilot with zero hits. Adaptive opened eight
-more archives, and fixed opened four. Both found the same top 50 in the second batch.
-Across the six timed requests per policy their median table times were 0.350 s and 0.352 s,
-respectively. [Batch widths and observed yields](tools/scripts/top-n-benchmark/results/control-dependency-engine-combined.jsonl)
+| Workload | Constant width | Fixed doubling | Adaptive |
+| --- | --- | --- | --- |
+| HDFS match-all | 2 | 2 | 2 |
+| HDFS errors | 7 × 2, 18 | 2, 4, 8, 16 | 2, 18, 12 |
+| Frequent error or timestamp tie | 2, 2 | 2, 4 | 2, 2 |
+| Fifth archive | 2, 2, 2 | 2, 4 | 2, 8 |
+| One old match or no matches | 7 × 2, 10 | 2, 4, 8, 10 | 2, 8, 14 |
+| One old match, hit-only | 8 × 2, 8 | 2, 4, 8, 10 | 2, 8, 14 |
 
-## Storage restart with an active child
+On HDFS errors the pilot supplied five hits for a top-50 query. At that rate the deficit of
+45 calls for 18 more archives. Those archives supplied just seven additional hits, so
+adaptive opened the remaining 12. Doubling reached a usable cutoff after 30 archives and
+skipped two. Constant width ran out of tree depth: at the eighth combined batch it had to
+open all 18 remaining archives. The policies trade off how many scheduling rounds they
+need against how many archives they open before seeing another result.
 
-We held a timeline archive until the hit commit had published the top 50. We then stopped
-the coordinator and Spider services, kept MariaDB, MongoDB and the API running, released the
-hold and started Spider against the same database. On `e8bbfbe5`, storage failed during
-startup. It found the persisted timeline child and rejected recovery of a child job before
-the coordinator could reattach.
-After the failed startup, CLP query 243 still reported running. Spider root 717 was
-`BlockingOnChildren`, its hit branch had succeeded, and timeline child 719 remained
-`Running`. The API returned all 50 published hits unchanged. Storage never became ready
-to accept a new control query. This is the rollout blocker for enabling the tree planner by
-default. [Restart record](tools/scripts/top-n-benchmark/results/control-dependency-storage-restart.json) ·
-[Spider recovery implementation](https://github.com/y-scope/spider/blob/e8bbfbe5/components/spider-storage/src/state/runtime.rs)
+On the fifth-archive query the pilot found nothing. Constant width reached the cluster in
+three rounds and doubling reached it in two, both after six scans. Adaptive also needed two
+rounds, but its fourfold expansion committed it to ten scans. A zero-hit pilot cannot tell
+whether matches are just beyond the pilot or at the far end of the selection.
 
-## Running matching services
+### Check on the branch runtime
 
-Use the same Spider commit for the scheduler, storage, execution managers, executors and CLP's
-Rust dependencies. The benchmark launcher accepts local release binaries through `SPIDER_BIN`
-and `CLP_BIN`. We used that binary deployment for the live runs. The Rust workspace passed
-all 329 tests and its lint task. We checked the Compose and Helm image resolution and ran
-the YAML and Helm linters. To deploy with containers, check out Spider at
-`e8bbfbe519ed523a89fa4dece824e5cb1f330aa2` with its submodules and build the three
-Spider images from that repository root.
+A separate run at the application revision (`91eb91cb`) exercised its three selectable plans
+with one warm-up and six timed repetitions per workload. All **189 HTTP requests** and
+**54 direct-engine trials** matched the reference. For all 84 timed combined tree queries
+the table arrived while SQL was still running. For all 42 timed combined flat queries SQL
+had succeeded by table EOF.
+
+On HDFS match-all the median **table / complete** times in seconds were **13.102 / 13.117**
+flat, **2.201 / 2.702** with fixed doubling and **2.244 / 2.787** with adaptive batching.
+On HDFS errors they were **1.710 / 1.711**, **1.952 / 2.000** and **1.777 / 1.829**.
+The hit-only numbers in that series come from a full rerun: the disposable MongoDB
+container exited with code 139 after 26 requests in the first block. The complete block
+was excluded. This series verifies the branch runtime independently of the constant-width
+checkout. [Combined HTTP records](tools/scripts/top-n-benchmark/results/control-dependency-http-combined.jsonl) ·
+[Hit-only HTTP records](tools/scripts/top-n-benchmark/results/control-dependency-http-hit-only.jsonl) ·
+[Environment and discarded block](tools/scripts/top-n-benchmark/results/control-dependency-environment.json)
+
+## 4. Implementation findings and fault tests
+
+**A write can precede task success.** We held a pilot archive immediately after the core
+successfully wrote its candidates. MongoDB then contained 50 distinct candidates from each
+of the two archives. The persisted Spider graph listed archive tasks 0 and 1 in
+`finish_hit_batch.wait_for`. During the hold there was no cutoff index, hit marker or
+child hit batch. This exercised the window in which a reader could see enough candidates
+for a plausible but premature decision. [Dependency test](tools/scripts/top-n-benchmark/check_cutoff_dependency.py) · [Recorded observations](tools/scripts/top-n-benchmark/results/control-dependency-faults.jsonl)
+
+```mermaid
+flowchart TD
+    held["100 candidates stored · one archive task still held"]
+    retry["Retry writes the same candidates"]
+    success["Last archive task succeeds"]
+    child["Cutoff submits a direct child"]
+    fail["Batch fails · table stays private"]
+    held -->|Release| success
+    held -->|Fail first attempt| retry
+    retry -->|Release| success
+    retry -->|Exhaust attempts| fail
+    success --> child
+```
+
+Release and successful retry both produced the reference 50 hits and 24 buckets (24,576
+matches). The retry still saw exactly 100 distinct candidates before it was released.
+Exhausting both attempts left the 100 candidates in MongoDB, returned HTTP 500 to the early
+reader and produced no successor. Spider owned task completion throughout the test.
+
+**A published empty result needs a marker.** Holding a count task let the client finish the
+hit stream even when there were no hit documents. The success case published 50 hits while
+SQL was running. Repeating the read after a timeline failure or cancellation returned the
+same 50 hits, while the timeline request returned HTTP 500. Hit-side failure or cancellation
+before publication returned HTTP 500 to the hit reader. [Five timeline-side checks](tools/scripts/top-n-benchmark/results/control-dependency-publication.jsonl) · [Three hit-side checks](tools/scripts/top-n-benchmark/results/control-dependency-hit-faults.jsonl)
+
+**The upper bound must cover timestamps the core actually emits.** In a two-dataset fixture,
+an archive whose explicit timestamps ended at −20,000 ms contained a record with no timestamp.
+The core returned it at zero. Using the raw metadata end hid that record behind a −5,000 ms
+hit. Clamping the bound at zero returned the expected rows at 7,000 and 0 ms and all four
+timeline buckets. [Fixture and results](tools/scripts/top-n-benchmark/results/timestamp-bounds.json)
+
+### Storage restart with an active child
+
+Restarting only the coordinator with a count still running preserved the published hits and
+allowed the query to finish. Restarting Spider storage is the rollout blocker. For query 243,
+Spider root 717 was waiting on its children. Its hit branch had succeeded, its 50 hits were
+public and timeline child 719 was running. With the API and databases still live, we stopped
+the coordinator and Spider, released the count task and started Spider on the same database.
+Storage rejected the persisted child during startup. The coordinator could not reattach.
+SQL still reported the query running, and the API returned the same 50 hits. Tree planning
+therefore remains opt-in. [Restart record](tools/scripts/top-n-benchmark/results/control-dependency-storage-restart.json) · [Spider recovery code](https://github.com/y-scope/spider/blob/e8bbfbe5/components/spider-storage/src/state/runtime.rs)
+
+## 5. Reproducing the comparison
+
+| Git checkpoint | What can be reproduced |
+| --- | --- |
+| `91eb91cb` | Application runtime with flat dispatch, fixed doubling and adaptive batching. The fault-injection and three-plan benchmark records are in `7220290d`. |
+| `3140a5f0` | Four-policy benchmark checkout. The same task package accepts a constant width in addition to the two growth policies, and the drivers record each policy separately. All 329 workspace Rust tests, the eight focused graph tests and Rust lint passed on this checkout. |
+| `709af9de` | Restores the application and benchmark drivers. Its complete Git tree is identical to the pre-experiment checkout, `81af664b`. |
+| `1a8bb339` | Records the four-policy run, including per-request timings, archive counts, binary hashes, storage settings and discarded attempts. |
+
+For the four-policy run, check out `3140a5f0` locally and build the coordinator, API and
+CLP task package from that checkout. Use its benchmark drivers as well. On the branch tip,
+the query planner accepts `fixed` and `adaptive` as its tree policies.
+
+Start with fresh CLP and Spider databases together and a fresh MongoDB results cache.
+The timeline commit resolves the Spider root ID through the CLP query table. In an untimed
+setup check, resetting only Spider reused a root ID that still identified a completed CLP
+query. The timeline marker went to that query’s collection. The timed runs use a consistent
+set of databases. [Timeline commit](components/clp-tdl-package/src/task/query/commit.rs)
+
+Use a private `CLP_HOME`. Point `CLP_BIN` to the release coordinator, API and task package,
+`SPIDER_BIN` to the Spider `e8bbfbe5`
+release binaries, and `TOPN_CLP_S` to the packaged core executable with its runtime libraries.
+The launcher lists the required credentials and ports. From the repo root, with CLP’s
+job-orchestration Python environment active, create the CLP tables and seed the fixtures.
+[Service launcher](tools/scripts/top-n-benchmark/service.sh) · [Stack configuration](tools/scripts/top-n-benchmark/stack-config.json)
+
+```bash
+bench="$PWD/tools/scripts/top-n-benchmark"
+export TOPN_ARCHIVES="$work/archives"
+bash "$bench/service.sh" configure
+python -m clp_py_utils.create-db-tables --config "$CLP_HOME/clp.json" --storage-engine clp-s
+python "$bench/fixtures.py" --work "$work" --clp-s "$TOPN_CLP_S" --config "$CLP_HOME/clp.json" \
+  --hdfs-archives "$hdfs_archives" --hdfs-metadata "$hdfs_metadata"
+```
+
+The HDFS archive set, its metadata and the ingestion summaries are inputs to the full
+seven-case run. The five controlled cases can be generated locally. Generate the reference
+and HTTP measurements from the same manifest because regenerating archives assigns new IDs.
+Start the Spider and API processes with `bash "$bench/service.sh" spider` and
+`bash "$bench/service.sh" api` in separate terminals before running the HTTP driver.
+
+```bash
+plans=(flat fixed constant adaptive)
+cases=(dense late_dense sparse tie empty hdfs_all hdfs_error)
+python "$bench/run.py" --work "$work" --clp-s "$TOPN_CLP_S" \
+  --uri mongodb://127.0.0.1:57281/topn_engine --plans "${plans[@]}" --cases "${cases[@]}" \
+  --batch 2 --slots 4 --repetitions 1 --out "$work/engine.jsonl"
+python "$bench/verify_fixtures.py" --manifest "$work/manifest.json" --engine "$work/engine.jsonl" \
+  --hdfs-ingest "$hdfs_ingest" --out "$work/oracle.json"
+python "$bench/http_benchmark.py" --config "$CLP_HOME/clp.json" --api http://127.0.0.1:54763 \
+  --scans "$CLP_HOME/logs/scans.tsv" --storage-config "$CLP_HOME/storage.json" \
+  --manifest "$work/manifest.json" --plans "${plans[@]}" --cases "${cases[@]}" --batch 2 \
+  --repetitions 4 --oracle "$work/engine.jsonl" --out "$work/http.jsonl" \
+  --coordinator-command bash "$bench/service.sh" coordinator
+```
+
+The combined timing table uses the single four-round rotation shown above. Configure
+the disposable MongoDB container with `--ulimit nofile=64000:64000` to avoid file-descriptor
+exhaustion in longer series. Both setups use `--wiredTigerCacheSizeGB 1`.
+
+For hit-only HTTP trials set `--repetitions 8`. Use `--hit-only --cases dense sparse` in both
+drivers, fresh output paths and the matching hit-only engine reference. The timed hit-only
+series used MongoDB tmpfs mounts of 3 GiB at `/data/db` and 64 MiB at `/data/configdb`.
+MariaDB and the archives remained on disk. The dedicated fault drivers use the
+worker wrapper to hold or fail the core process. The restart driver owns its Spider and CLP
+processes and needs a freshly configured and seeded stack with only MariaDB and MongoDB
+running. [Batch dependency test](tools/scripts/top-n-benchmark/check_cutoff_dependency.py) ·
+[Publication and retry tests](tools/scripts/top-n-benchmark/check_publication.py) · [Storage restart test](tools/scripts/top-n-benchmark/check_storage_restart.py)
+
+<details>
+<summary>Building the matching container images</summary>
+
+The timings above use native binaries. To exercise the packaged runtime, build the Spider
+images in the Spider checkout at `e8bbfbe5` with its submodules initialized.
 
 ```bash
 for service in scheduler storage worker; do
@@ -188,8 +372,10 @@ for service in scheduler storage worker; do
 done
 ```
 
-From the CLP prototype checkout, build the package and CLP worker. The latter layers the
-new task package on the matching local Spider worker image.
+From the CLP checkout, build and tag the package and worker. Compose can then use the local
+package image and `SPIDER_PULL_POLICY=missing`. For Helm, preload the CLP package and worker
+plus Spider storage and scheduler on the nodes, or override their repositories with a registry
+the cluster can read. [Compose defaults](tools/deployment/package/compose.clp-spider.yaml) · [Chart values](tools/deployment/package-helm/values.yaml)
 
 ```bash
 task docker-images:package docker-images:spider-worker
@@ -198,88 +384,4 @@ for image in clp-package clp-spider-worker; do
 done
 ```
 
-For a Compose deployment, select `localhost/clp/clp-package:pr612-e8bbfbe` as the CLP package
-image and use `SPIDER_PULL_POLICY=missing` with locally built images. For Helm, preload the
-four runtime images (CLP package, CLP worker, Spider storage and scheduler) on the cluster
-nodes, or publish them in an accessible registry and override the repositories in
-`image.clpPackage` and `spider.image`. [Compose configuration](tools/deployment/package/compose.clp-spider.yaml) ·
-[Helm values](tools/deployment/package-helm/values.yaml)
-
-## Appendix. Reproducing the runs
-
-Use the benchmark drivers from this branch and matching release builds of CLP `91eb91cb`
-and Spider `e8bbfbe5`. The launcher needs the CLP coordinator, API server and task package,
-and a packaged `clp-s` with its runtime libraries. The runs used disposable instances of
-MongoDB 8.0.32 with `--wiredTigerCacheSizeGB 1` and MariaDB 10.11.16. Create the CLP and
-Spider databases in MariaDB and grant the benchmark accounts access. Run the following from the prototype branch with CLP's job-orchestration
-Python environment active. Choose a fresh fixture directory as `work` and a separate fresh
-`CLP_HOME`. [Service launcher and environment variables](tools/scripts/top-n-benchmark/service.sh)
-
-```bash
-bench="$PWD/tools/scripts/top-n-benchmark"
-export TOPN_ARCHIVES="$work/archives"
-bash "$bench/service.sh" configure
-python -m clp_py_utils.create-db-tables --config "$CLP_HOME/clp.json" --storage-engine clp-s
-python "$bench/fixtures.py" --work "$work" --clp-s "$TOPN_CLP_S" --config "$CLP_HOME/clp.json"
-```
-
-The controlled corpus can be regenerated locally. To include HDFS, pass its archive directory
-and metadata JSON to the first fixture invocation using `--hdfs-archives` and `--hdfs-metadata`.
-The script reuses an existing manifest. New compression runs assign new archive IDs, so generate
-the exhaustive reference from the same fixture used in the HTTP run. For the seven-case run,
-include `hdfs_all hdfs_error` in the cases array below before starting either driver. Pass
-`--hdfs-ingest <ingestion-summary-directory>` to the verifier to check the two HDFS histograms
-independently.
-
-```bash
-cases=(dense sparse tie empty late_dense)
-python "$bench/run.py" --work "$work" --clp-s "$TOPN_CLP_S" \
-  --uri mongodb://127.0.0.1:57281/topn_engine --plans flat fixed adaptive --repetitions 1 --cases "${cases[@]}" --out "$work/engine.jsonl"
-python "$bench/verify_fixtures.py" --manifest "$work/manifest.json" \
-  --engine "$work/engine.jsonl" --out "$work/oracle.json"
-```
-
-Start `bash "$bench/service.sh" spider` and `bash "$bench/service.sh" api` in separate terminals
-with the same environment. The HTTP driver starts a coordinator for each plan and records a
-warm-up and six timed repetitions per policy. To run the hit-only comparison, use `--hit-only --cases dense sparse`
-on both drivers with fresh output filenames and the matching hit-only engine reference.
-
-```bash
-python "$bench/http_benchmark.py" --config "$CLP_HOME/clp.json" \
-  --api http://127.0.0.1:54763 --scans "$CLP_HOME/logs/scans.tsv" \
-  --storage-config "$CLP_HOME/storage.json" --manifest "$work/manifest.json" \
-  --plans flat fixed adaptive --repetitions 6 \
-  --oracle "$work/engine.jsonl" --out "$work/http.jsonl" --cases "${cases[@]}" \
-  --coordinator-command bash "$bench/service.sh" coordinator
-```
-
-The publication test driver uses the same launcher to hold an archive open and release, fail,
-or retry it. Run it twice, adding `--hit-faults` and a fresh output path for the second run.
-
-```bash
-python "$bench/check_publication.py" --api http://127.0.0.1:54763 --stack "$CLP_HOME" \
-  --manifest "$work/manifest.json" --out "$work/publication.jsonl" \
-  --coordinator-command bash "$bench/service.sh" coordinator
-```
-
-On the PR #612 build, run the dependency check against the same services. It uses the dense
-reference produced by the fixture verifier and needs exclusive use of the worker fault controls.
-
-```bash
-python "$bench/check_cutoff_dependency.py" --api http://127.0.0.1:54763 --stack "$CLP_HOME" \
-  --manifest "$work/manifest.json" --oracle "$work/oracle.json" --out "$work/dependency.jsonl" \
-  --coordinator-command bash "$bench/service.sh" coordinator
-```
-
-The two-dataset edge case needs only `clp-s` and a disposable MongoDB database. The storage
-restart check owns its CLP and Spider processes. Run it with a freshly configured and seeded
-stack, with only MariaDB and MongoDB running. It records the persisted root and child states.
-If Spider restarts, the driver submits a fresh control query. If storage rejects child
-recovery at startup, the driver records the error and rereads the already-published hits.
-
-```bash
-python "$bench/verify_timestamp_bounds.py" --clp-s "$TOPN_CLP_S" \
-  --uri mongodb://127.0.0.1:57281/topn_edge
-python "$bench/check_storage_restart.py" --manifest "$work/manifest.json" \
-  --out "$work/storage-restart.json"
-```
+</details>
