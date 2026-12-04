@@ -17,10 +17,29 @@ The main rollout issue is a Spider storage restart with an active child. [Spider
 
 ## 1. Detailed changelist
 
-The runtime diff from the CLP base `90b89523` to `91eb91cb` covers 43 files
-(+1,372/−215). This includes the Rust crates, WebUI, generated schemas, Cargo pins and
-deployment configuration. The benchmark drivers and their records are counted separately
-from that diff.
+The CLP prototype adds **999 source lines** and removes **166**, including deployment code.
+The full branch diff adds **7,019 lines** and removes **215** across 90 files. Both columns
+compare base `90b89523` with `e9d67f51`, the snapshot containing the measured runtime,
+benchmark evidence and design. A line edited several times on the branch is counted by its
+final diff against the base.
+
+| Area | Source (+added / −removed) | All changes (+added / −removed) |
+| --- | ---: | ---: |
+| Query coordinator and shared graph construction | +447 / −50 | +699 / −53 |
+| CLP task package | +378 / −60 | +410 / −99 |
+| Results API, WebUI and schemas | +150 / −38 | +229 / −38 |
+| Spider integration and deployment | +24 / −18 | +34 / −25 |
+| **Implementation subtotal (43 files)** | **+999 / −166** | **+1,372 / −215** |
+| Benchmark drivers, fixtures and fault tests | 0 / 0 | +2,011 / 0 |
+| Recorded benchmark and fault-test results | 0 / 0 | +2,919 / 0 |
+| Design and prototype report | 0 / 0 | +717 / 0 |
+| **Full branch (90 files)** | **+999 / −166** | **+7,019 / −215** |
+
+Source includes production Rust and TypeScript, hand-written Cargo manifests, worker image
+build files, Compose and Helm. The all-changes column also counts Rust tests embedded in
+source files, the WebUI test file, generated API schemas and types, and `Cargo.lock`.
+The last three rows account for the benchmark and documentation files added alongside the
+implementation. The full-branch total can be reproduced with `git diff --shortstat 90b89523 e9d67f51`.
 
 **Coordinator and graph construction.** The coordinator (5 files) freezes the dataset, UUID,
 execution policy and upper timestamp bound of each selected archive. It chooses the plan and
