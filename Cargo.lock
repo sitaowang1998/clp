@@ -3359,6 +3359,7 @@ dependencies = [
  "clap",
  "clp-rust-utils",
  "const_format",
+ "mongodb",
  "non-empty-string",
  "rmp-serde",
  "secrecy",

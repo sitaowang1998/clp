@@ -21,12 +21,14 @@
 
 use std::future::Future;
 use std::num::NonZeroU64;
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
 
 use clp_rust_utils::clp_config::package::config::ArchiveOutput as ArchiveOutputConfig;
 use clp_rust_utils::clp_config::package::config::Database as DatabaseConfig;
 use clp_rust_utils::clp_config::package::config::QueryCoordinator as CoordinatorConfig;
+use clp_rust_utils::clp_config::package::config::ResultsCache;
 use clp_rust_utils::clp_config::package::config::Spider as SpiderConfig;
 use clp_rust_utils::job_config::JobConfig;
 use clp_rust_utils::job_config::QUERY_JOBS_TABLE_NAME;
@@ -60,6 +62,7 @@ pub struct Coordinator {
     spider_client: SpiderClient,
     db_pool: sqlx::MySqlPool,
     job_handle_context: Arc<JobHandleContext>,
+    top_n_initial_batch_size: NonZeroUsize,
     is_first_fetch: bool,
     job_polling_interval: Duration,
     cancellation_token: CancellationToken,
@@ -90,6 +93,8 @@ impl Coordinator {
     ///
     /// ## Forwarded from calls
     ///
+    /// * [`resolve_top_n_initial_batch_size`]'s errors.
+    /// * [`mongodb::Client::with_uri_str`]'s errors.
     /// * [`spider_client::SpiderClientBuilder::connect`]'s errors.
     /// * [`ExternalResourceGroupCredentials::from_env`]'s errors.
     /// * [`SpiderClient::add_or_verify_resource_group`]'s errors.
@@ -101,6 +106,7 @@ impl Coordinator {
         coordinator_config: &CoordinatorConfig,
         spider_config: &SpiderConfig,
         archive_output_config: &ArchiveOutputConfig,
+        results_cache_config: &ResultsCache,
         db_pool: sqlx::MySqlPool,
         db_config: DatabaseConfig,
     ) -> Result<(Self, CancellationToken), Error> {
@@ -112,6 +118,12 @@ impl Coordinator {
             )));
         }
 
+        let top_n_initial_batch_size = resolve_top_n_initial_batch_size(
+            coordinator_config.top_n_initial_batch_size,
+            spider_config.query_worker_count(),
+        )?;
+        let mongodb_client =
+            mongodb::Client::with_uri_str(results_cache_config.uri().as_str()).await?;
         let spider_host = spider_config.host.as_str();
         let spider_port = spider_config.port;
         let endpoint_str = format!("http://{spider_host}:{spider_port}");
@@ -136,6 +148,7 @@ impl Coordinator {
         let job_handle_context = Arc::new(JobHandleContext {
             db_pool: db_pool.clone(),
             db_config,
+            results_cache: mongodb_client.database(&results_cache_config.db_name),
             archive_selection_options: ArchiveSelectionOptions {
                 archive_retention_period_millisecs: archive_output_config
                     .retention_period
@@ -165,6 +178,7 @@ impl Coordinator {
             spider_client,
             db_pool,
             job_handle_context,
+            top_n_initial_batch_size,
             is_first_fetch: true,
             job_polling_interval,
             cancellation_token: cancellation_token.clone(),
@@ -290,8 +304,8 @@ impl Coordinator {
     /// This is a best-effort update; if it fails, the error is logged and otherwise ignored.
     async fn mark_undecodable_job_failed(&self, job_id: QueryJobId) {
         const QUERY: &str = formatcp!(
-            "UPDATE `{table}` SET `status` = ?, `status_msg` = ? WHERE `id` = ? AND `status` = ? \
-             AND `spider_id` IS NULL;",
+            "UPDATE `{table}` SET `status` = ?, `status_msg` = ?, `duration` = 0 WHERE `id` = ? \
+             AND `status` = ? AND `spider_id` IS NULL;",
             table = QUERY_JOBS_TABLE_NAME,
         );
         tracing::info!(job_id = % job_id, "Failing the query job.");
@@ -366,14 +380,16 @@ impl Coordinator {
 
             let job_handle = self.create_job_handle(job_id);
             let context = self.job_handle_context.clone();
+            let top_n_initial_batch_size = self.top_n_initial_batch_size;
             let plan = async move {
                 match job_config {
                     JobConfig::Query(config) => {
                         query::plan(
-                            context,
+                            &context,
                             job_id,
                             config,
                             job_row.job_creation_timestamp_millisecs,
+                            top_n_initial_batch_size,
                         )
                         .await
                     }
@@ -556,4 +572,59 @@ struct PendingJobRowProjection {
     #[sqlx(rename = "job_config")]
     serialized_job_config: Vec<u8>,
     job_creation_timestamp_millisecs: i64,
+}
+
+/// # Returns
+///
+/// The configured initial batch size or the capacity of the query workers on success.
+///
+/// # Errors
+///
+/// ## Returned directly
+///
+/// * [`Error::InvalidConfiguration`] if the initial batch size is omitted and no workers can run
+///   query tasks.
+fn resolve_top_n_initial_batch_size(
+    configured_batch_size: Option<NonZeroUsize>,
+    query_worker_count: usize,
+) -> Result<NonZeroUsize, Error> {
+    configured_batch_size
+        .or_else(|| NonZeroUsize::new(query_worker_count))
+        .ok_or_else(|| {
+            Error::InvalidConfiguration(
+                "top-N planning requires query workers or an explicit initial batch size"
+                    .to_owned(),
+            )
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroUsize;
+
+    use super::resolve_top_n_initial_batch_size;
+    use crate::Error;
+
+    #[test]
+    fn top_n_batch_size_uses_capacity_or_a_positive_override() {
+        assert!(matches!(
+            resolve_top_n_initial_batch_size(None, 0),
+            Err(Error::InvalidConfiguration(_))
+        ));
+        assert_eq!(
+            resolve_top_n_initial_batch_size(None, 6)
+                .expect("positive capacity should be valid")
+                .get(),
+            6
+        );
+
+        for query_worker_count in [0, 6] {
+            assert_eq!(
+                resolve_top_n_initial_batch_size(NonZeroUsize::new(3), query_worker_count)
+                    .expect("positive override should be valid")
+                    .get(),
+                3
+            );
+        }
+    }
 }

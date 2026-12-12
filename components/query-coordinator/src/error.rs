@@ -31,6 +31,9 @@ pub enum Error {
     #[error("failed to load the resource group credentials: {0}")]
     ResourceGroupCredentials(#[from] ExternalResourceGroupCredentialsError),
 
+    #[error("results-cache error: {0}")]
+    ResultsCache(#[from] mongodb::error::Error),
+
     #[error("semaphore error: {0}")]
     Semaphore(String),
 
@@ -48,4 +51,7 @@ pub enum Error {
 
     #[error("number of tasks {0} exceeds `i32::MAX`")]
     TooManyTasks(usize),
+
+    #[error(transparent)]
+    TopN(#[from] clp_rust_utils::task_io::top_n::Error),
 }

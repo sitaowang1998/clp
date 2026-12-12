@@ -12,6 +12,7 @@ use sqlx::MySqlPool;
 use tokio_util::sync::CancellationToken;
 
 use crate::Error;
+use crate::UPDATE_TERMINAL_JOB;
 use crate::spider_job_submitter::SpiderJobSubmitter;
 
 /// Processes the cancellation requests of query jobs in [`QueryJobStatus::CancelRequested`].
@@ -283,7 +284,12 @@ impl<SubmitterType: SpiderJobSubmitter> CancellationMonitor<SubmitterType> {
             return Ok(());
         }
 
-        sqlx::query(UPDATE_QUERY)
+        let update = if to.is_terminal() {
+            UPDATE_TERMINAL_JOB
+        } else {
+            UPDATE_QUERY
+        };
+        sqlx::query(update)
             .bind(to)
             .bind(status_msg)
             .bind(query_job_id)

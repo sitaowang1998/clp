@@ -47,6 +47,7 @@ pub(super) fn build_extract_task_graph(
     let mut inputs = TaskGraphInputBuilder::new();
     inputs.append_task_input(input)?;
     Ok(JobPlan {
+        num_tasks_to_record: graph.get_num_tasks(),
         graph,
         input: inputs.build(),
     })

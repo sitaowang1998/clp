@@ -17,8 +17,9 @@ use super::lifecycle::JobLifecycle;
 use crate::Error;
 use crate::spider_job_submitter::SpiderJobSubmitter;
 
-/// The task graph and positional inputs for a job submitted to Spider.
+/// The task graph, positional inputs, and task count to record for a job submitted to Spider.
 pub struct JobPlan {
+    pub(super) num_tasks_to_record: usize,
     pub(super) graph: TaskGraph,
     pub(super) input: TaskGraphInput,
 }
@@ -107,6 +108,7 @@ pub struct ArchiveSelectionOptions {
 pub struct JobHandleContext {
     pub db_pool: MySqlPool,
     pub db_config: Database,
+    pub results_cache: mongodb::Database,
     pub archive_selection_options: ArchiveSelectionOptions,
     pub spider_option: SpiderOption,
 }

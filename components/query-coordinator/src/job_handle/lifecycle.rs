@@ -15,6 +15,7 @@ use sqlx::Transaction;
 
 use super::JobPlan;
 use crate::Error;
+use crate::UPDATE_TERMINAL_JOB;
 use crate::spider_job_submitter::JobOutcome;
 use crate::spider_job_submitter::SpiderJobSubmitter;
 
@@ -120,7 +121,7 @@ impl JobLifecycle {
 
     /// Registers a task graph with Spider and persists the job's running state.
     ///
-    /// Persists the graph's regular task count, excluding separate termination tasks.
+    /// Persists [`JobPlan::num_tasks_to_record`] as the job's task count.
     ///
     /// If persisting the running state fails, makes a best-effort request to cancel the Spider job.
     ///
@@ -138,16 +139,17 @@ impl JobLifecycle {
     ///
     /// * [`SpiderJobSubmitter::submit_job`]'s errors.
     /// * [`Self::start`]'s errors.
-    /// * [`i32::try_from`]'s errors, as [`Error::TooManyTasks`], if the number of regular tasks in
-    ///   the graph exceeds [`i32::MAX`].
+    /// * [`i32::try_from`]'s errors, as [`Error::TooManyTasks`], if the task count supplied by the
+    ///   plan exceeds [`i32::MAX`].
     async fn submit<SubmitterType: SpiderJobSubmitter>(
         &self,
         submitter: &SubmitterType,
         resource_group_id: ResourceGroupId,
         job_plan: JobPlan,
     ) -> Result<SpiderJobId, Error> {
-        let num_tasks = job_plan.graph.get_num_tasks();
-        let num_tasks = i32::try_from(num_tasks).map_err(|_| Error::TooManyTasks(num_tasks))?;
+        let num_tasks_to_record = job_plan.num_tasks_to_record;
+        let num_tasks_to_record = i32::try_from(num_tasks_to_record)
+            .map_err(|_| Error::TooManyTasks(num_tasks_to_record))?;
         let spider_job_id = submitter
             .submit_job(resource_group_id, &job_plan.graph, &job_plan.input)
             .await?;
@@ -155,11 +157,11 @@ impl JobLifecycle {
         tracing::info!(
             job_id = % self.job_id,
             spider_job_id = % spider_job_id,
-            num_tasks,
+            num_tasks = num_tasks_to_record,
             "Submitted job to Spider.",
         );
 
-        if let Err(start_error) = self.start(spider_job_id, num_tasks).await {
+        if let Err(start_error) = self.start(spider_job_id, num_tasks_to_record).await {
             if let Err(error) = submitter.cancel_job(spider_job_id).await {
                 tracing::warn!(
                     job_id = % self.job_id,
@@ -245,7 +247,7 @@ impl JobLifecycle {
         }
     }
 
-    /// Persists the job's terminal status and message in the CLP database.
+    /// Persists the job's terminal status, message, and duration in the CLP database.
     ///
     /// The current status is read under a row lock so a concurrent cancellation cannot change it
     /// before the update is committed.
@@ -260,10 +262,6 @@ impl JobLifecycle {
     /// * [`sqlx::query::Query::execute`]'s errors.
     /// * [`sqlx::Transaction::commit`]'s errors.
     async fn terminate(&self, outcome: JobOutcome) -> Result<(), Error> {
-        const UPDATE_QUERY: &str = formatcp!(
-            "UPDATE `{QUERY_JOBS_TABLE_NAME}` SET `status` = ?, `status_msg` = ? WHERE `id` = ?"
-        );
-
         let mut tx = self.db_pool.begin().await?;
         let current_status = self.lock_and_get_status(&mut tx).await?;
         let transition = resolve_terminal_transition(outcome, current_status)?;
@@ -286,7 +284,7 @@ impl JobLifecycle {
             | TerminalTransition::Failed { .. } => {}
         }
 
-        sqlx::query(UPDATE_QUERY)
+        sqlx::query(UPDATE_TERMINAL_JOB)
             .bind(transition.status())
             .bind(transition.into_message())
             .bind(self.job_id)
@@ -297,7 +295,7 @@ impl JobLifecycle {
         Ok(())
     }
 
-    /// Records the Spider job ID, regular task count, and start time, and moves the job from
+    /// Records the Spider job ID, planned task count, and start time, and moves the job from
     /// [`QueryJobStatus::Pending`] to [`QueryJobStatus::Running`] under a row lock.
     ///
     /// Sets `dispatch_time` if the coordinator hasn't recorded it yet, so the dispatch marker is
@@ -317,7 +315,11 @@ impl JobLifecycle {
     /// * [`Self::lock_and_get_status`]'s errors.
     /// * [`sqlx::query::Query::execute`]'s errors.
     /// * [`sqlx::Transaction::commit`]'s errors.
-    async fn start(&self, spider_job_id: SpiderJobId, num_tasks: i32) -> Result<(), Error> {
+    async fn start(
+        &self,
+        spider_job_id: SpiderJobId,
+        num_tasks_to_record: i32,
+    ) -> Result<(), Error> {
         const UPDATE_QUERY: &str = formatcp!(
             "UPDATE `{QUERY_JOBS_TABLE_NAME}` SET `spider_id` = ?, `status` = ?, `num_tasks` = ?, \
              `start_time` = CURRENT_TIMESTAMP(3), `dispatch_time` = COALESCE(`dispatch_time`, \
@@ -339,7 +341,7 @@ impl JobLifecycle {
         sqlx::query(UPDATE_QUERY)
             .bind(spider_job_id.get())
             .bind(QueryJobStatus::Running)
-            .bind(num_tasks)
+            .bind(num_tasks_to_record)
             .bind(self.job_id)
             .execute(&mut *tx)
             .await?;
@@ -593,6 +595,7 @@ mod tests {
             })
             .expect("insert one task");
         let job_plan = JobPlan {
+            num_tasks_to_record: graph.get_num_tasks(),
             graph,
             input: TaskGraphInputBuilder::new().build(),
         };
