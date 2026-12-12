@@ -57,12 +57,9 @@ pub(super) fn build_query_task_graph(
         })?;
         return Ok((graph, TaskGraphInputBuilder::new().build()));
     }
-    let mut graph = TaskGraph::new(commit_task, None)?;
-
-    let mut inputs = TaskGraphInputBuilder::new();
-    append_archive_search_tasks(
-        &mut graph,
-        &mut inputs,
+    let (graph, inputs) = append_archive_search_tasks(
+        TaskGraph::new(commit_task, None)?,
+        TaskGraphInputBuilder::new(),
         query_job_id,
         query,
         output,

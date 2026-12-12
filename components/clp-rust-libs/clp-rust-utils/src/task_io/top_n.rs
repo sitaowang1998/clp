@@ -375,11 +375,9 @@ impl TopNSearch {
         if self.archives.is_empty() {
             return Err(Error::EmptySelection);
         }
-        let mut graph = TaskGraph::new(None, None)?;
-        let mut inputs = TaskGraphInputBuilder::new();
-        append_archive_tasks(
-            &mut graph,
-            &mut inputs,
+        let (graph, inputs) = append_archive_tasks(
+            TaskGraph::new(None, None)?,
+            TaskGraphInputBuilder::new(),
             self.job_id,
             &self.query,
             &QueryOutput::ResultsCache(ResultsCacheOutput {
@@ -531,8 +529,7 @@ impl TopNSearch {
             tdl_context: tdl_context("query::publish_hits"),
             execution_policy: Some(control_execution_policy()),
         });
-        let mut graph = TaskGraph::new(commit, None)?;
-        let mut inputs = TaskGraphInputBuilder::new();
+        let graph = TaskGraph::new(commit, None)?;
         let batch_len = self.batch_len();
         let adjusted_query;
         // Nonpositive cutoffs can leave zero-bound archives that cannot apply time filters.
@@ -554,9 +551,9 @@ impl TopNSearch {
         } else {
             &self.query
         };
-        append_archive_search_tasks(
-            &mut graph,
-            &mut inputs,
+        let (mut graph, mut inputs) = append_archive_search_tasks(
+            graph,
+            TaskGraphInputBuilder::new(),
             self.job_id,
             query,
             &QueryOutput::ResultsCache(ResultsCacheOutput {
@@ -657,6 +654,13 @@ impl TopNSearch {
 /// * `ArchiveInputsType` - The archive inputs, including each archive's identity and execution
 ///   policy.
 ///
+/// # Returns
+///
+/// A tuple on success, containing:
+///
+/// * The graph with the new archive tasks.
+/// * The builder with the corresponding positional inputs.
+///
 /// # Errors
 ///
 /// ## Forwarded from calls
@@ -666,13 +670,13 @@ pub fn append_archive_search_tasks<
     'dataset,
     ArchiveInputsType: IntoIterator<Item = (&'dataset DatasetName, ArchiveUuid, ExecutionPolicy)>,
 >(
-    graph: &mut TaskGraph,
-    inputs: &mut TaskGraphInputBuilder,
+    graph: TaskGraph,
+    inputs: TaskGraphInputBuilder,
     job_id: QueryJobId,
     query: &SearchQuery,
     output: &QueryOutput,
     archives: ArchiveInputsType,
-) -> Result<(), Error> {
+) -> Result<(TaskGraph, TaskGraphInputBuilder), Error> {
     append_archive_tasks(
         graph,
         inputs,
@@ -706,6 +710,13 @@ const MAX_HIT_ROOT_BATCHES: usize = MAX_LAUNCHER_ROOT_BATCHES + 1;
 /// * `ArchiveInputsType` - The archive inputs, including each archive's identity and execution
 ///   policy.
 ///
+/// # Returns
+///
+/// A tuple on success, containing:
+///
+/// * The graph with the new archive tasks.
+/// * The builder with the corresponding positional inputs.
+///
 /// # Errors
 ///
 /// ## Forwarded from calls
@@ -719,14 +730,14 @@ fn append_archive_tasks<
     'dataset,
     ArchiveInputsType: IntoIterator<Item = (&'dataset DatasetName, ArchiveUuid, ExecutionPolicy)>,
 >(
-    graph: &mut TaskGraph,
-    inputs: &mut TaskGraphInputBuilder,
+    mut graph: TaskGraph,
+    mut inputs: TaskGraphInputBuilder,
     job_id: QueryJobId,
     query: &SearchQuery,
     output: &QueryOutput,
     task_function: &str,
     archives: ArchiveInputsType,
-) -> Result<(), Error> {
+) -> Result<(TaskGraph, TaskGraphInputBuilder), Error> {
     // Keep task names and positional input order in sync with the TDL package.
     let job_id_input = inputs.create_shared_input_payload(&job_id)?;
     let query_input = inputs.create_shared_input_payload(query)?;
@@ -760,7 +771,7 @@ fn append_archive_tasks<
         inputs.append_task_input(&uuid)?;
         inputs.append_shared_task_input(output_input)?;
     }
-    Ok(())
+    Ok((graph, inputs))
 }
 
 /// # Returns
