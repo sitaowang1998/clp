@@ -386,7 +386,7 @@ impl TopNSearch {
                 max_num_results: None,
                 aggregation: Some(aggregation),
             }),
-            true,
+            "query::count_timeline",
             self.archive_task_inputs(&self.archives),
         )?;
         Ok((graph, inputs.build()))
@@ -504,7 +504,7 @@ impl TopNSearch {
     ///
     /// * [`TaskGraph::new`]'s errors.
     /// * [`crate::job_config::TimeRange::new`]'s errors.
-    /// * [`append_archive_tasks`]'s errors.
+    /// * [`append_archive_search_tasks`]'s errors.
     /// * [`Self::append_finisher`]'s errors.
     ///
     /// # Panics
@@ -554,7 +554,7 @@ impl TopNSearch {
         } else {
             &self.query
         };
-        append_archive_tasks(
+        append_archive_search_tasks(
             &mut graph,
             &mut inputs,
             self.job_id,
@@ -563,7 +563,6 @@ impl TopNSearch {
                 max_num_results: Some(self.limit),
                 aggregation: None,
             }),
-            false,
             self.archive_task_inputs(&self.archives[..batch_len]),
         )?;
 
@@ -650,10 +649,56 @@ impl TopNSearch {
     }
 }
 
-/// Appends a regular task and positional inputs for each archive.
+/// Appends a search task and positional inputs for each archive.
 ///
-/// If `timeline_only` is set, the tasks count timeline buckets. Otherwise, they run archive
-/// searches using the requested output.
+/// # Type Parameters
+///
+/// * `'dataset` - The lifetime of the borrowed dataset names.
+/// * `ArchiveInputsType` - The archive inputs, including each archive's identity and execution
+///   policy.
+///
+/// # Errors
+///
+/// ## Forwarded from calls
+///
+/// * [`append_archive_tasks`]'s errors.
+pub fn append_archive_search_tasks<
+    'dataset,
+    ArchiveInputsType: IntoIterator<Item = (&'dataset DatasetName, ArchiveUuid, ExecutionPolicy)>,
+>(
+    graph: &mut TaskGraph,
+    inputs: &mut TaskGraphInputBuilder,
+    job_id: QueryJobId,
+    query: &SearchQuery,
+    output: &QueryOutput,
+    archives: ArchiveInputsType,
+) -> Result<(), Error> {
+    append_archive_tasks(
+        graph,
+        inputs,
+        job_id,
+        query,
+        output,
+        "query::clp_s_search",
+        archives,
+    )
+}
+
+/// # Returns
+///
+/// The commit task that publishes the query's completed timeline.
+#[must_use]
+pub fn timeline_commit_task() -> TerminationTaskDescriptor {
+    TerminationTaskDescriptor {
+        tdl_context: tdl_context("query::commit_timeline"),
+        execution_policy: Some(control_execution_policy()),
+    }
+}
+
+const MAX_LAUNCHER_ROOT_BATCHES: usize = spider_core::job::submission::MAX_DEPTH as usize;
+const MAX_HIT_ROOT_BATCHES: usize = MAX_LAUNCHER_ROOT_BATCHES + 1;
+
+/// Appends a regular task and positional inputs for each archive.
 ///
 /// # Type Parameters
 ///
@@ -670,7 +715,7 @@ impl TopNSearch {
 /// * [`TaskGraph::insert_task`]'s errors.
 /// * [`TaskGraphInputBuilder::append_shared_task_input`]'s errors.
 /// * [`TaskGraphInputBuilder::append_task_input`]'s errors.
-pub fn append_archive_tasks<
+fn append_archive_tasks<
     'dataset,
     ArchiveInputsType: IntoIterator<Item = (&'dataset DatasetName, ArchiveUuid, ExecutionPolicy)>,
 >(
@@ -679,15 +724,10 @@ pub fn append_archive_tasks<
     job_id: QueryJobId,
     query: &SearchQuery,
     output: &QueryOutput,
-    timeline_only: bool,
+    task_function: &str,
     archives: ArchiveInputsType,
 ) -> Result<(), Error> {
     // Keep task names and positional input order in sync with the TDL package.
-    let task_function = if timeline_only {
-        "query::count_timeline"
-    } else {
-        "query::clp_s_search"
-    };
     let job_id_input = inputs.create_shared_input_payload(&job_id)?;
     let query_input = inputs.create_shared_input_payload(query)?;
     let output_input = inputs.create_shared_input_payload(output)?;
@@ -722,20 +762,6 @@ pub fn append_archive_tasks<
     }
     Ok(())
 }
-
-/// # Returns
-///
-/// The commit task that publishes the query's completed timeline.
-#[must_use]
-pub fn timeline_commit_task() -> TerminationTaskDescriptor {
-    TerminationTaskDescriptor {
-        tdl_context: tdl_context("query::commit_timeline"),
-        execution_policy: Some(control_execution_policy()),
-    }
-}
-
-const MAX_LAUNCHER_ROOT_BATCHES: usize = spider_core::job::submission::MAX_DEPTH as usize;
-const MAX_HIT_ROOT_BATCHES: usize = MAX_LAUNCHER_ROOT_BATCHES + 1;
 
 /// # Returns
 ///

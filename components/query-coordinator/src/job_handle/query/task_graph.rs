@@ -3,7 +3,7 @@
 use clp_rust_utils::job_config::QueryJobId;
 use clp_rust_utils::job_config::QueryOutput;
 use clp_rust_utils::job_config::SearchQuery;
-use clp_rust_utils::task_io::top_n::append_archive_tasks;
+use clp_rust_utils::task_io::top_n::append_archive_search_tasks;
 use clp_rust_utils::task_io::top_n::timeline_commit_task;
 use spider_core::task::ExecutionPolicy;
 use spider_core::task::TaskDescriptor;
@@ -34,7 +34,7 @@ use crate::job_handle::ArchiveMetadata;
 /// ## Forwarded from calls
 ///
 /// * [`TaskGraph::new`]'s errors.
-/// * [`append_archive_tasks`]'s errors.
+/// * [`append_archive_search_tasks`]'s errors.
 /// * [`TaskGraph::insert_task`]'s errors.
 pub(super) fn build_query_task_graph(
     query_job_id: QueryJobId,
@@ -60,13 +60,12 @@ pub(super) fn build_query_task_graph(
     let mut graph = TaskGraph::new(commit_task, None)?;
 
     let mut inputs = TaskGraphInputBuilder::new();
-    append_archive_tasks(
+    append_archive_search_tasks(
         &mut graph,
         &mut inputs,
         query_job_id,
         query,
         output,
-        false,
         archives_to_search
             .iter()
             .map(|(archive, policy)| (&archive.dataset, archive.uuid, policy.clone())),
