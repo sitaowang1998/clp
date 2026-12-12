@@ -824,7 +824,7 @@ impl Default for SpiderWorkerPools {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 struct SpiderWorkerPool {
     replicas: usize,
 }
@@ -860,6 +860,7 @@ mod tests {
 
     use super::ArchiveOutput;
     use super::ArchiveOutputStorage;
+    use super::Config;
     use super::Database;
     use super::LogsInput;
     use super::Package;
@@ -1086,6 +1087,25 @@ mod tests {
 
         assert_eq!(Spider::default().query_worker_count(), 6);
         assert_eq!(spider.query_worker_count(), 10);
+    }
+
+    #[test]
+    fn package_config_rejects_misspelled_worker_replica_count() {
+        let error = yaml_serde::from_str::<Config>(
+            r"
+spider:
+  worker:
+    pools:
+      query:
+        repilcas: 0
+",
+        )
+        .expect_err("the config should reject an unknown worker pool field");
+
+        assert!(
+            error.to_string().contains("unknown field `repilcas`"),
+            "{error}"
+        );
     }
 
     #[test]

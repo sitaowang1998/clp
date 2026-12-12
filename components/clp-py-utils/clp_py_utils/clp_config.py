@@ -879,6 +879,8 @@ class SpiderLiveness(BaseModel):
 class SpiderWorkerPool(BaseModel):
     """A pool of Spider workers."""
 
+    model_config = ConfigDict(extra="forbid")
+
     replicas: NonNegativeInt = 2
 
 
