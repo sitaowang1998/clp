@@ -685,7 +685,13 @@ impl Default for Telemetry {
     }
 }
 
-/// Query coordinator configuration.
+/// Mirror of `clp_py_utils.clp_config.QueryCoordinator`.
+///
+/// # NOTE
+///
+/// * This type is partially defined: unused fields are omitted and discarded through
+///   deserialization.
+/// * The default values must be kept in sync with the Python definition.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 #[serde(default)]
 pub struct QueryCoordinator {
@@ -696,6 +702,7 @@ pub struct QueryCoordinator {
     pub query_task_max_retry: u32,
     pub result_polling_interval_millisecs: NonZeroU64,
     pub termination_timeout_secs: NonZeroU64,
+    pub top_n_initial_batch_size: Option<NonZeroUsize>,
 }
 
 impl Default for QueryCoordinator {
@@ -713,6 +720,7 @@ impl Default for QueryCoordinator {
                 .expect("default result polling interval should not be zero"),
             termination_timeout_secs: NonZeroU64::new(30)
                 .expect("default termination timeout should not be zero"),
+            top_n_initial_batch_size: None,
         }
     }
 }
@@ -759,12 +767,27 @@ impl Default for CompressionCoordinator {
     }
 }
 
-/// Spider configuration.
+/// Mirror of `clp_py_utils.clp_config.Spider`.
+///
+/// # NOTE
+///
+/// * This type is partially defined: unused fields are omitted and discarded through
+///   deserialization.
+/// * The default values and worker pool defaults must be kept in sync with the Python definition.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 #[serde(default)]
 pub struct Spider {
     pub host: NonEmptyString,
     pub port: u16,
+    worker: SpiderWorker,
+}
+
+impl Spider {
+    #[must_use]
+    pub const fn query_worker_count(&self) -> usize {
+        let pools = &self.worker.pools;
+        pools.general.replicas.saturating_add(pools.query.replicas)
+    }
 }
 
 impl Default for Spider {
@@ -772,6 +795,7 @@ impl Default for Spider {
         Self {
             host: NonEmptyString::from_static_str("localhost"),
             port: 50051,
+            worker: SpiderWorker::default(),
         }
     }
 }
@@ -781,6 +805,40 @@ impl Default for Spider {
 pub struct PollingBackoff {
     pub init_backoff_millisecs: NonZeroU64,
     pub max_backoff_millisecs: NonZeroU64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+#[serde(default)]
+struct SpiderWorker {
+    pools: SpiderWorkerPools,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(default)]
+struct SpiderWorkerPools {
+    general: SpiderWorkerPool,
+    query: SpiderWorkerPool,
+}
+
+impl Default for SpiderWorkerPools {
+    fn default() -> Self {
+        Self {
+            general: SpiderWorkerPool::default(),
+            query: SpiderWorkerPool { replicas: 4 },
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(default)]
+struct SpiderWorkerPool {
+    replicas: usize,
+}
+
+impl Default for SpiderWorkerPool {
+    fn default() -> Self {
+        Self { replicas: 2 }
+    }
 }
 
 /// # Returns
@@ -811,6 +869,7 @@ mod tests {
     use super::Database;
     use super::LogsInput;
     use super::Package;
+    use super::Spider;
     use super::SpiderTaskExecutorConfig;
     use super::StorageEngine;
     use super::StreamOutput;
@@ -1018,6 +1077,21 @@ mod tests {
             .expect("failed to deserialize `Database` from JSON");
 
         assert_eq!(db.table_prefix, "clp_");
+    }
+
+    #[test]
+    fn query_worker_count_includes_general_and_query_pools() {
+        let spider: Spider = serde_json::from_value(serde_json::json!({
+            "worker": {"pools": {
+                "general": {"replicas": 3},
+                "query": {"replicas": 7},
+                "compression": {"replicas": 12},
+            }},
+        }))
+        .expect("valid Spider worker pool configuration");
+
+        assert_eq!(Spider::default().query_worker_count(), 6);
+        assert_eq!(spider.query_worker_count(), 10);
     }
 
     #[test]

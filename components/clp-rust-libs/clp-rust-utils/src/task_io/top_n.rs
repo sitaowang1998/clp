@@ -1,5 +1,7 @@
 //! Spider task graphs and continuation state for bounded results-cache searches.
 
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::num::NonZeroU32;
 use std::num::NonZeroUsize;
 
@@ -11,6 +13,7 @@ use spider_core::task::ExecutionPolicy;
 use spider_core::task::TaskDescriptor;
 use spider_core::task::TaskGraph;
 use spider_core::task::TdlContext;
+use spider_core::task::TerminationTaskDescriptor;
 use spider_core::task::TimeoutPolicy;
 use spider_core::task::ValueTypeDescriptor;
 use spider_core::types::io::TaskGraphInput;
@@ -45,6 +48,9 @@ pub enum Error {
 
     #[error(transparent)]
     Input(#[from] spider_core::types::io::TaskGraphInputError),
+
+    #[error("failed to serialize the frozen search state: {0}")]
+    SearchStateSerialization(#[from] rmp_serde::encode::Error),
 
     #[error(transparent)]
     TimeRange(#[from] ReversedTimeRangeError),
@@ -83,6 +89,27 @@ pub struct HitBatchConfig {
 }
 
 impl HitBatchConfig {
+    /// # Returns
+    ///
+    /// The batch settings for a root search, using as many levels as Spider permits.
+    ///
+    /// # Panics
+    ///
+    /// Panics if Spider's depth limit does not allow any hit batches.
+    #[must_use]
+    pub const fn for_root(initial_batch_size: NonZeroUsize, has_timeline: bool) -> Self {
+        let max_batches = if has_timeline {
+            MAX_LAUNCHER_ROOT_BATCHES
+        } else {
+            MAX_HIT_ROOT_BATCHES
+        };
+        Self {
+            initial_batch_size,
+            max_batches: NonZeroUsize::new(max_batches)
+                .expect("Spider permits at least one level of hit batches"),
+        }
+    }
+
     /// Factory function.
     ///
     /// # Returns
@@ -199,6 +226,73 @@ impl TopNSearch {
         Ok(())
     }
 
+    /// # Returns
+    ///
+    /// The size of the frozen search state in named-field `MessagePack` on success.
+    ///
+    /// # Errors
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`rmp_serde::to_vec_named`]'s errors.
+    pub fn serialized_size(&self) -> Result<usize, Error> {
+        Ok(rmp_serde::to_vec_named(self)?.len())
+    }
+
+    /// Builds the root graph for this search.
+    ///
+    /// # Returns
+    ///
+    /// A tuple on success, containing:
+    ///
+    /// * The root task graph.
+    /// * Its positional inputs.
+    ///
+    /// # Errors
+    ///
+    /// ## Returned directly
+    ///
+    /// * [`Error::EmptySelection`] if there are no archives.
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`Self::build_first_hit_graph`]'s errors.
+    /// * [`Self::validate_launcher_root_depth`]'s errors.
+    /// * [`TaskGraph::new`]'s errors.
+    /// * [`ValueTypeDescriptor::struct_from_name`]'s errors.
+    /// * [`TaskGraph::insert_task`]'s errors.
+    /// * [`TaskGraphInputBuilder::append_task_input`]'s errors.
+    pub fn build_root_graph(
+        self,
+        aggregation: Option<Aggregation>,
+    ) -> Result<(TaskGraph, TaskGraphInput), Error> {
+        let Some(aggregation) = aggregation else {
+            return self.build_first_hit_graph(true);
+        };
+        if self.archives.is_empty() {
+            return Err(Error::EmptySelection);
+        }
+        self.validate_launcher_root_depth()?;
+        let mut graph = TaskGraph::new(Some(timeline_commit_task()), None)?;
+        graph.insert_task(TaskDescriptor {
+            tdl_context: tdl_context("query::launch_top_n_query_subtrees"),
+            execution_policy: Some(control_execution_policy()),
+            inputs: vec![
+                DataTypeDescriptor::Value(ValueTypeDescriptor::struct_from_name("TopNSearch")?),
+                DataTypeDescriptor::Value(ValueTypeDescriptor::struct_from_name(
+                    "Option<Aggregation>",
+                )?),
+            ],
+            outputs: vec![],
+            input_sources: None,
+            wait_for: vec![],
+        })?;
+        let mut inputs = TaskGraphInputBuilder::new();
+        inputs.append_task_input(&self)?;
+        inputs.append_task_input(&Some(aggregation))?;
+        Ok((graph, inputs.build()))
+    }
+
     /// Builds the first hit batch of a chain.
     ///
     /// # Returns
@@ -273,7 +367,7 @@ impl TopNSearch {
     /// ## Forwarded from calls
     ///
     /// * [`TaskGraph::new`]'s errors.
-    /// * [`Self::append_archive_tasks`]'s errors.
+    /// * [`append_archive_tasks`]'s errors.
     pub fn build_timeline_graph(
         &self,
         aggregation: Aggregation,
@@ -283,18 +377,42 @@ impl TopNSearch {
         }
         let mut graph = TaskGraph::new(None, None)?;
         let mut inputs = TaskGraphInputBuilder::new();
-        self.append_archive_tasks(
+        append_archive_tasks(
             &mut graph,
             &mut inputs,
-            &self.archives,
+            self.job_id,
             &self.query,
             &QueryOutput::ResultsCache(ResultsCacheOutput {
                 max_num_results: None,
                 aggregation: Some(aggregation),
             }),
-            "query::count_timeline",
+            true,
+            self.archive_task_inputs(&self.archives),
         )?;
         Ok((graph, inputs.build()))
+    }
+
+    /// # Type Parameters
+    ///
+    /// * `'archive_lifetime` - The lifetime of the borrowed archive selection.
+    ///
+    /// # Returns
+    ///
+    /// The inputs to build individual archive tasks, including their execution policies.
+    fn archive_task_inputs<'archive_lifetime>(
+        &self,
+        archives: &'archive_lifetime [ArchiveToSearch],
+    ) -> impl Iterator<Item = (&'archive_lifetime DatasetName, ArchiveUuid, ExecutionPolicy)>
+    + use<'archive_lifetime> {
+        let max_num_retry = self.archive_task_max_num_retry;
+        archives.iter().map(move |archive| {
+            let policy = ExecutionPolicy {
+                max_num_retry,
+                timeout_policy: archive.timeout_policy.clone(),
+                ..ExecutionPolicy::default()
+            };
+            (&archive.dataset, archive.uuid, policy)
+        })
     }
 
     /// Updates the eligible archive suffix and the next hit batch width from observed progress.
@@ -386,7 +504,7 @@ impl TopNSearch {
     ///
     /// * [`TaskGraph::new`]'s errors.
     /// * [`crate::job_config::TimeRange::new`]'s errors.
-    /// * [`Self::append_archive_tasks`]'s errors.
+    /// * [`append_archive_tasks`]'s errors.
     /// * [`Self::append_finisher`]'s errors.
     ///
     /// # Panics
@@ -409,7 +527,7 @@ impl TopNSearch {
             });
         }
 
-        let commit = publish_hits.then(|| spider_core::task::TerminationTaskDescriptor {
+        let commit = publish_hits.then(|| TerminationTaskDescriptor {
             tdl_context: tdl_context("query::publish_hits"),
             execution_policy: Some(control_execution_policy()),
         });
@@ -436,16 +554,17 @@ impl TopNSearch {
         } else {
             &self.query
         };
-        self.append_archive_tasks(
+        append_archive_tasks(
             &mut graph,
             &mut inputs,
-            &self.archives[..batch_len],
+            self.job_id,
             query,
             &QueryOutput::ResultsCache(ResultsCacheOutput {
                 max_num_results: Some(self.limit),
                 aggregation: None,
             }),
-            "query::clp_s_search",
+            false,
+            self.archive_task_inputs(&self.archives[..batch_len]),
         )?;
 
         if batch_len < self.archives.len() || publish_hits {
@@ -497,75 +616,6 @@ impl TopNSearch {
         Ok(())
     }
 
-    /// Appends a regular task and positional inputs for each archive.
-    ///
-    /// # Errors
-    ///
-    /// ## Forwarded from calls
-    ///
-    /// * [`TaskGraphInputBuilder::create_shared_input_payload`]'s errors.
-    /// * [`ValueTypeDescriptor::struct_from_name`]'s errors.
-    /// * [`TaskGraph::insert_task`]'s errors.
-    /// * [`TaskGraphInputBuilder::append_shared_task_input`]'s errors.
-    /// * [`TaskGraphInputBuilder::append_task_input`]'s errors.
-    fn append_archive_tasks(
-        &self,
-        graph: &mut TaskGraph,
-        inputs: &mut TaskGraphInputBuilder,
-        archives: &[ArchiveToSearch],
-        query: &SearchQuery,
-        output: &QueryOutput,
-        task_function: &str,
-    ) -> Result<(), Error> {
-        use std::collections::hash_map::Entry;
-
-        let job_id_input = inputs.create_shared_input_payload(&self.job_id)?;
-        let query_input = inputs.create_shared_input_payload(query)?;
-        let output_input = inputs.create_shared_input_payload(output)?;
-        let mut dataset_inputs = std::collections::HashMap::new();
-        for archive in archives {
-            graph.insert_task(TaskDescriptor {
-                tdl_context: tdl_context(task_function),
-                execution_policy: Some(ExecutionPolicy {
-                    max_num_retry: self.archive_task_max_num_retry,
-                    timeout_policy: archive.timeout_policy.clone(),
-                    ..ExecutionPolicy::default()
-                }),
-                inputs: vec![
-                    DataTypeDescriptor::Value(ValueTypeDescriptor::int32()),
-                    DataTypeDescriptor::Value(ValueTypeDescriptor::struct_from_name(
-                        "SearchQuery",
-                    )?),
-                    DataTypeDescriptor::Value(ValueTypeDescriptor::struct_from_name(
-                        "DatasetName",
-                    )?),
-                    DataTypeDescriptor::Value(ValueTypeDescriptor::struct_from_name(
-                        "NonEmptyString",
-                    )?),
-                    DataTypeDescriptor::Value(ValueTypeDescriptor::struct_from_name(
-                        "QueryOutput",
-                    )?),
-                ],
-                outputs: vec![],
-                input_sources: None,
-                wait_for: vec![],
-            })?;
-            let dataset_input = match dataset_inputs.entry(&archive.dataset) {
-                Entry::Occupied(entry) => *entry.get(),
-                Entry::Vacant(entry) => {
-                    let input = inputs.create_shared_input_payload(*entry.key())?;
-                    *entry.insert(input)
-                }
-            };
-            inputs.append_shared_task_input(job_id_input)?;
-            inputs.append_shared_task_input(query_input)?;
-            inputs.append_shared_task_input(dataset_input)?;
-            inputs.append_task_input(&archive.uuid)?;
-            inputs.append_shared_task_input(output_input)?;
-        }
-        Ok(())
-    }
-
     /// # Type Parameters
     ///
     /// * `'input` - Lifetime of the input data.
@@ -600,6 +650,90 @@ impl TopNSearch {
     }
 }
 
+/// Appends a regular task and positional inputs for each archive.
+///
+/// If `timeline_only` is set, the tasks count timeline buckets. Otherwise, they run archive
+/// searches using the requested output.
+///
+/// # Type Parameters
+///
+/// * `'dataset` - The lifetime of the borrowed dataset names.
+/// * `ArchiveInputsType` - The archive inputs, including each archive's identity and execution
+///   policy.
+///
+/// # Errors
+///
+/// ## Forwarded from calls
+///
+/// * [`TaskGraphInputBuilder::create_shared_input_payload`]'s errors.
+/// * [`ValueTypeDescriptor::struct_from_name`]'s errors.
+/// * [`TaskGraph::insert_task`]'s errors.
+/// * [`TaskGraphInputBuilder::append_shared_task_input`]'s errors.
+/// * [`TaskGraphInputBuilder::append_task_input`]'s errors.
+pub fn append_archive_tasks<
+    'dataset,
+    ArchiveInputsType: IntoIterator<Item = (&'dataset DatasetName, ArchiveUuid, ExecutionPolicy)>,
+>(
+    graph: &mut TaskGraph,
+    inputs: &mut TaskGraphInputBuilder,
+    job_id: QueryJobId,
+    query: &SearchQuery,
+    output: &QueryOutput,
+    timeline_only: bool,
+    archives: ArchiveInputsType,
+) -> Result<(), Error> {
+    // Keep task names and positional input order in sync with the TDL package.
+    let task_function = if timeline_only {
+        "query::count_timeline"
+    } else {
+        "query::clp_s_search"
+    };
+    let job_id_input = inputs.create_shared_input_payload(&job_id)?;
+    let query_input = inputs.create_shared_input_payload(query)?;
+    let output_input = inputs.create_shared_input_payload(output)?;
+    let mut dataset_inputs = HashMap::new();
+    for (dataset, uuid, policy) in archives {
+        graph.insert_task(TaskDescriptor {
+            tdl_context: tdl_context(task_function),
+            execution_policy: Some(policy),
+            inputs: vec![
+                DataTypeDescriptor::Value(ValueTypeDescriptor::int32()),
+                DataTypeDescriptor::Value(ValueTypeDescriptor::struct_from_name("SearchQuery")?),
+                DataTypeDescriptor::Value(ValueTypeDescriptor::struct_from_name("DatasetName")?),
+                DataTypeDescriptor::Value(ValueTypeDescriptor::struct_from_name("NonEmptyString")?),
+                DataTypeDescriptor::Value(ValueTypeDescriptor::struct_from_name("QueryOutput")?),
+            ],
+            outputs: vec![],
+            input_sources: None,
+            wait_for: vec![],
+        })?;
+        let dataset_input = match dataset_inputs.entry(dataset) {
+            Entry::Occupied(entry) => *entry.get(),
+            Entry::Vacant(entry) => {
+                let input = inputs.create_shared_input_payload(*entry.key())?;
+                *entry.insert(input)
+            }
+        };
+        inputs.append_shared_task_input(job_id_input)?;
+        inputs.append_shared_task_input(query_input)?;
+        inputs.append_shared_task_input(dataset_input)?;
+        inputs.append_task_input(&uuid)?;
+        inputs.append_shared_task_input(output_input)?;
+    }
+    Ok(())
+}
+
+/// # Returns
+///
+/// The commit task that publishes the query's completed timeline.
+#[must_use]
+pub fn timeline_commit_task() -> TerminationTaskDescriptor {
+    TerminationTaskDescriptor {
+        tdl_context: tdl_context("query::commit_timeline"),
+        execution_policy: Some(control_execution_policy()),
+    }
+}
+
 const MAX_LAUNCHER_ROOT_BATCHES: usize = spider_core::job::submission::MAX_DEPTH as usize;
 const MAX_HIT_ROOT_BATCHES: usize = MAX_LAUNCHER_ROOT_BATCHES + 1;
 
@@ -615,7 +749,7 @@ fn tdl_context(task_function: &str) -> TdlContext {
 
 /// # Returns
 ///
-/// The execution policy for hit batch control and publication tasks.
+/// The execution policy for top-N control tasks and result publication tasks.
 fn control_execution_policy() -> ExecutionPolicy {
     ExecutionPolicy {
         max_num_retry: 3,
