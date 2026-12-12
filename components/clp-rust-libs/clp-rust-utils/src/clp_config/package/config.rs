@@ -767,13 +767,7 @@ impl Default for CompressionCoordinator {
     }
 }
 
-/// Mirror of `clp_py_utils.clp_config.Spider`.
-///
-/// # NOTE
-///
-/// * This type is partially defined: unused fields are omitted and discarded through
-///   deserialization.
-/// * The default values and worker pool defaults must be kept in sync with the Python definition.
+/// Spider configuration.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 #[serde(default)]
 pub struct Spider {
